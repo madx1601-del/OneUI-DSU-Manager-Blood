@@ -1,0 +1,648 @@
+namespace oneui_dsu_blood
+
+const STORAGE_LABELS: [str; 4] = ["8 GB", "16 GB", "32 GB", "64 GB"]
+const STORAGE_DESCS: [str; 4] = [
+    "Minimal storage for light testing",
+    "Recommended for daily use",
+    "Plenty of room for apps & media",
+    "Maximum DSU userspace",
+]
+const STORAGE_BYTES: [u64; 4] = [
+    8u64 * 1024u64 * 1024u64 * 1024u64,
+    16u64 * 1024u64 * 1024u64 * 1024u64,
+    32u64 * 1024u64 * 1024u64 * 1024u64,
+    64u64 * 1024u64 * 1024u64 * 1024u64,
+]
+
+@derive(Copy, Eq)
+enum Msg {
+    Refresh,
+    ToggleEnable,
+    ToggleSticky,
+    OpenPicker,
+    ClosePicker,
+    BrowseUp,
+    PickEntry(u64),
+    ToggleStorageMenu,
+    SelectStorage(u64),
+    ClickMainButton,
+    OpenDiscardDialog,
+    CloseDiscardDialog,
+    ConfirmDiscard,
+    OpenRebootDialog,
+    CloseRebootDialog,
+    ConfirmReboot,
+    OpenPartitionsDialog,
+    ClosePartitionsDialog,
+    CloseUpdateDialog,
+    ConfirmInstallFresh,
+    ConfirmInstallKeep,
+}
+
+@derive(Copy, Eq)
+enum PendingOp {
+    None,
+    Refresh,
+    ToggleEnable,
+    ToggleSticky,
+    ListDir,
+    PickFileSize,
+    StartFresh,
+    StartKeep,
+    Discard,
+    Reboot,
+}
+
+struct AppState {
+    dsu: DsuState = DsuState {}
+    pending: PendingOp = .None
+    selected_path: str = ""
+    selected_size: u64 = 0u64
+    storage_idx: u64 = 1u64
+    install_sticky: bool = false
+    storage_open: bool = false
+    picker_open: bool = false
+    picker_dir: str = "/sdcard"
+    picker_entries: Vec<FileEntry> = []
+    show_discard: bool = false
+    show_reboot: bool = false
+    show_partitions: bool = false
+    show_update: bool = false
+    installing: bool = false
+    show_progress: bool = false
+    progress_pct: u64 = 0u64
+    progress_msg: str = ""
+    log_text: str = ""
+    last_poll_ns: u64 = 0u64
+}
+
+struct Holder {
+    surface: ui.android.Surface<Msg>
+    app: AppState
+    dirty: bool = false
+}
+
+fn c_oneui_bg() -> ui.Color { ui.Color.from_rgb(0x000000u32, 1.0) }
+fn c_oneui_card() -> ui.Color { ui.Color.from_rgb(0x1C1C1Eu32, 1.0) }
+fn c_oneui_accent() -> ui.Color { ui.Color.from_rgb(0x0381FEu32, 1.0) }
+fn c_oneui_primary_container() -> ui.Color { ui.Color.from_rgb(0x163D69u32, 1.0) }
+fn c_oneui_danger() -> ui.Color { ui.Color.from_rgb(0xD93E36u32, 1.0) }
+fn c_oneui_text() -> ui.Color { ui.Color.from_rgb(0xFAFAFFu32, 1.0) }
+fn c_oneui_muted() -> ui.Color { ui.Color.from_rgb(0xA1A1A6u32, 1.0) }
+fn c_oneui_divider() -> ui.Color { ui.Color.from_rgb(0x2C2C2Eu32, 1.0) }
+
+fn basename(path: str) -> str {
+    let idx: u64 = 0u64
+    let found = false
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 {
+            idx = i
+            found = true
+        }
+    }
+    if found && idx + 1u64 < path.len() {
+        path[(idx + 1u64)..path.len()].clone()
+    } else {
+        path.clone()
+    }
+}
+
+fn parent_dir(path: str) -> str {
+    if path == "/" || path == "/sdcard" { return "/sdcard" }
+    let idx: u64 = 0u64
+    let found = false
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 {
+            idx = i
+            found = true
+        }
+    }
+    if !found || idx == 0u64 { return "/sdcard" }
+    path[0u64..idx].clone()
+}
+
+fn draw_pill_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    bg: ui.Color,
+    fg: ui.Color,
+    fill: bool,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if disabled { bg.with_alpha(0.45) } else { bg })
+        corners: .Capsule
+        pad: ui.Insets.xy(20.0, 0.0)
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        color: .Some(if disabled { fg.with_alpha(0.55) } else { fg })
+    })
+    let bw = if fill { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    v.row(key, ui.Box { w: bw, h: .Fixed { pt: 46.0 }, align: .Center, style: st }) { mut v =>
+        if !disabled { v.on_click(move msg) }
+        if fill { v.space() }
+        v.text("lbl", label, lbl_st)
+        if fill { v.space() }
+    }
+}
+
+fn draw_status_tile(mut v: ui.View<Msg>, key: str, label: str, value: str, move msg: Msg) {
+    let card = v.style(ui.Style {
+        bg: .Some(c_oneui_card())
+        radius: 24.0
+        corners: .Squircle
+        pad: ui.Insets.xy(16.0, 14.0)
+    })
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_oneui_muted()) })
+    let val_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(c_oneui_text()) })
+    v.col(key, ui.Box { w: .Fill, gap: 4.0, style: card }) { mut v =>
+        v.on_click(move msg)
+        v.text("l", label, lbl_st)
+        v.text("v", value, val_st)
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(c_oneui_bg()) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_oneui_card())
+        radius: 26.0
+        corners: .Squircle
+        pad: ui.Insets.xy(18.0, 14.0)
+    })
+    let swbar_st = v.style(ui.Style {
+        bg: .Some(c_oneui_primary_container())
+        radius: 28.0
+        corners: .Squircle
+        pad: ui.Insets.xy(20.0, 16.0)
+    })
+    let h_title = v.style(ui.Style { font: ui.Font.sized(30.0, ui.FACE_SEMIBOLD), color: .Some(c_oneui_text()) })
+    let h_sub = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(c_oneui_muted()) })
+    let sec_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_oneui_muted()) })
+    let row_title = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_REGULAR), color: .Some(c_oneui_text()) })
+    let row_sub = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(c_oneui_muted()) })
+    let row_accent = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_oneui_accent()) })
+
+    let subtitle = if !s.dsu.loaded {
+        "Checking dynamic_system..."
+    } else if !s.dsu.has_root {
+        "Root access required"
+    } else if s.dsu.installed && s.dsu.enabled && s.dsu.sticky {
+        "Ready • Sticky mode"
+    } else if s.dsu.installed && s.dsu.enabled {
+        "Ready • One-shot boot"
+    } else if s.dsu.installed {
+        "Installed • Disabled"
+    } else {
+        "No DSU installed"
+    }
+
+    let part_count = s.dsu.partitions.len()
+    let part_display = if part_count == 0u64 {
+        "—"
+    } else if part_count == 1u64 {
+        "1 part"
+    } else {
+        "${part_count} parts"
+    }
+
+    let has_file = !s.selected_path.is_empty()
+    let file_summary = if has_file {
+        let name = basename(s.selected_path)
+        if s.selected_size > 0u64 { "${name} • ${format_gib(s.selected_size)}" } else { name }
+    } else if s.dsu.installed {
+        "DSU installed — tap row to pick update"
+    } else {
+        "Pick a .img, .img.gz, or .zip"
+    }
+
+    let show_reboot = s.dsu.installed && !has_file
+    let sticky_checked = if show_reboot { s.dsu.sticky } else { s.install_sticky }
+
+    v.stack("root_stack", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.scroll("main_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let inner = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 56.0, right: 12.0, bottom: 40.0 } })
+            v.col("content", ui.Box { w: .Fill, gap: 14.0, style: inner }) { mut v =>
+                // One UI Centered Large Header
+                v.col("header", ui.Box { w: .Fill, align: .Center, gap: 4.0, style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 28.0) }) }) { mut v =>
+                    v.text("ht", "DSU Manager", h_title)
+                    v.text("hs", subtitle, h_sub)
+                }
+
+                // SwitchBar
+                v.row("swbar", ui.Box { w: .Fill, align: .Center, style: swbar_st }) { mut v =>
+                    v.col("swtxt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        let stitle = if s.dsu.enabled { "DSU Enabled" } else { "DSU Disabled" }
+                        let ssub = if !s.dsu.installed {
+                            "Install a .img or .img.gz to enable"
+                        } else if s.dsu.sticky {
+                            "Sticky ON (stays in DSU across reboots)"
+                        } else if s.dsu.enabled {
+                            "One-shot boot (next reboot enters DSU once)"
+                        } else {
+                            "Toggle ON to boot DSU on next reboot"
+                        }
+                        v.text("swt", stitle, row_title)
+                        v.text("sws", ssub, row_sub)
+                    }
+                    ui.kit.switch(mut v, "sw_en", "", s.dsu.enabled, .ToggleEnable, .Dark)
+                }
+
+                // System Status (2x2 individual One UI tiles)
+                v.col("status_sec", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    v.text("slbl", "System Status", sec_st)
+                    v.row("sr1", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                        let root_val = if !s.dsu.loaded { "Checking..." } else if s.dsu.has_root { "Granted (su)" } else { "Denied" }
+                        let ud_val = if s.dsu.userdata_bytes > 0u64 { format_gib(s.dsu.userdata_bytes) } else { "None" }
+                        draw_status_tile(mut v, "t_root", "Root Access", root_val, .Refresh)
+                        draw_status_tile(mut v, "t_ud", "DSU Userdata", ud_val, .Refresh)
+                    }
+                    v.row("sr2", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                        let free_val = if s.dsu.data_free_bytes > 0u64 { format_gib(s.dsu.data_free_bytes) } else { "—" }
+                        draw_status_tile(mut v, "t_free", "Free on /data", free_val, .Refresh)
+                        let pmsg = if part_count > 0u64 { Msg.OpenPartitionsDialog } else { Msg.Refresh }
+                        draw_status_tile(mut v, "t_parts", "Partitions", part_display, pmsg)
+                    }
+                }
+
+                // Install Image Card
+                v.col("inst_sec", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.text("ilbl", "Install Image", sec_st)
+                    v.col("icard", ui.Box { w: .Fill, gap: 12.0, style: card_st }) { mut v =>
+                        // Source Image row with dynamic Select <-> red Discard
+                        v.row("src_row", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+                            v.col("src_txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                v.on_click(.OpenPicker)
+                                v.text("srct", "Source Image", row_title)
+                                v.text("srcs", file_summary, row_sub)
+                            }
+                            if s.dsu.installed {
+                                draw_pill_btn(mut v, "btn_discard", "Discard", c_oneui_danger(), c_oneui_text(), false, s.installing, .OpenDiscardDialog)
+                            } else {
+                                draw_pill_btn(mut v, "btn_select", "Select", c_oneui_accent(), c_oneui_text(), false, s.installing, .OpenPicker)
+                            }
+                        }
+
+                        ui.kit.divider_h(mut v, "d1", .Dark)
+
+                        // Userdata Size dropdown row
+                        v.col("ud_row", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                            v.on_click(.ToggleStorageMenu)
+                            v.text("udt", "Userdata Size", row_title)
+                            v.text("uds", STORAGE_LABELS[s.storage_idx], row_accent)
+                        }
+                        if s.storage_open {
+                            let menu_st = v.style(ui.Style {
+                                bg: .Some(ui.Color.from_rgb(0x252528u32, 1.0))
+                                radius: 20.0
+                                corners: .Squircle
+                                pad: ui.Insets.xy(14.0, 8.0)
+                            })
+                            v.col("ud_menu", ui.Box { w: .Fill, gap: 4.0, style: menu_st }) { mut v =>
+                                for i in 0..4u64 {
+                                    let is_sel = i == s.storage_idx
+                                    let t_col = if is_sel { c_oneui_accent() } else { c_oneui_text() }
+                                    let item_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 10.0) })
+                                    v.col("opt_${i}", ui.Box { w: .Fill, gap: 2.0, style: item_st }) { mut v =>
+                                        v.on_click(.SelectStorage(i))
+                                        v.text("ot", STORAGE_LABELS[i], v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t_col) }))
+                                        v.text("od", STORAGE_DESCS[i], row_sub)
+                                    }
+                                    if i < 3u64 { ui.kit.divider_h(mut v, "md_${i}", .Dark) }
+                                }
+                            }
+                        }
+
+                        ui.kit.divider_h(mut v, "d2", .Dark)
+
+                        // Sticky mode switch
+                        v.row("sticky_row", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+                            v.col("sk_txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                v.text("skt", "Sticky mode", row_title)
+                                let sks = if show_reboot {
+                                    if s.dsu.sticky { "ON — reboots stay in DSU" } else { "OFF — one-shot boot to DSU" }
+                                } else {
+                                    "Stay in DSU across reboots until discarded"
+                                }
+                                v.text("sks", sks, row_sub)
+                            }
+                            ui.kit.switch(mut v, "sw_sticky", "", sticky_checked, .ToggleSticky, .Dark)
+                        }
+
+                        // Primary dynamic Install DSU <-> Reboot to DSU button
+                        let main_lbl = if show_reboot { "Reboot to DSU" } else { "Install DSU" }
+                        draw_pill_btn(mut v, "btn_main", main_lbl, c_oneui_accent(), c_oneui_text(), true, s.installing, .ClickMainButton)
+                    }
+                }
+
+                // Progress Card
+                if s.show_progress {
+                    v.col("prog_sec", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                        v.text("plbl", "Progress", sec_st)
+                        v.col("pcard", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                            v.row("prow", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                                v.text("pmsg", s.progress_msg, row_sub)
+                                v.space()
+                                v.text("ppct", "${s.progress_pct}%", row_accent)
+                            }
+                            ui.kit.progress_bar(mut v, "pbar", s.progress_pct.to_f32() / 100.0, 0.0, .Dark)
+                            if !s.log_text.is_empty() {
+                                let log_st = v.style(ui.Style {
+                                    bg: .Some(c_oneui_bg())
+                                    radius: 14.0
+                                    pad: ui.Insets.all(10.0)
+                                })
+                                v.col("lbox", ui.Box { w: .Fill, style: log_st }) { mut v =>
+                                    v.text("ltxt", s.log_text, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_oneui_muted()) }))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                v.text("footer", "Pure Blood (anomalyco/blood) • Vulkan NativeActivity • Zero Java", row_sub)
+            }
+        }
+
+        // Modal: In-app pure-Blood file browser
+        ui.kit.dialog(mut v, "dlg_picker", s.picker_open, "Select image (${s.picker_dir})", .Dark, .ClosePicker) { mut v =>
+            v.row("nav", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                draw_pill_btn(mut v, "btn_up", "Up", c_oneui_divider(), c_oneui_text(), false, false, .BrowseUp)
+                v.space()
+                draw_pill_btn(mut v, "btn_close_p", "Cancel", c_oneui_divider(), c_oneui_text(), false, false, .ClosePicker)
+            }
+            v.col("flist", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                let count = s.picker_entries.len()
+                let show = if count > 12u64 { 12u64 } else { count }
+                if show == 0u64 {
+                    v.text("empty", "No .img, .gz, or .zip files here", row_sub)
+                }
+                for i in 0..show {
+                    let e = s.picker_entries[i]
+                    let prefix = if e.is_dir { "[DIR] " } else { "" }
+                    let row_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 10.0) })
+                    v.row("fe_${i}", ui.Box { w: .Fill, style: row_st }) { mut v =>
+                        v.on_click(.PickEntry(i))
+                        v.text("fn", "${prefix}${e.name}", row_title)
+                    }
+                }
+            }
+        }
+
+        // Modal: Installed Partitions
+        ui.kit.dialog(mut v, "dlg_parts", s.show_partitions, "Installed Partitions (${part_count})", .Dark, .ClosePartitionsDialog) { mut v =>
+            for i in 0..part_count {
+                v.text("pt_${i}", "• ${s.dsu.partitions[i]}", row_title)
+            }
+            v.row("pbtns", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                draw_pill_btn(mut v, "p_ref", "Refresh", c_oneui_divider(), c_oneui_text(), true, false, .Refresh)
+                draw_pill_btn(mut v, "p_ok", "Close", c_oneui_accent(), c_oneui_text(), true, false, .ClosePartitionsDialog)
+            }
+        }
+
+        // Modal: Keep vs Discard userdata on update
+        ui.kit.dialog(mut v, "dlg_update", s.show_update, "DSU already installed", .Dark, .CloseUpdateDialog) { mut v =>
+            v.text("umsg", "Keep existing userdata (update OS) or discard it for a fresh ${STORAGE_LABELS[s.storage_idx]} image?", row_sub)
+            draw_pill_btn(mut v, "u_keep", "Keep userdata (Update)", c_oneui_accent(), c_oneui_text(), true, false, .ConfirmInstallKeep)
+            draw_pill_btn(mut v, "u_fresh", "Discard userdata (Fresh)", c_oneui_danger(), c_oneui_text(), true, false, .ConfirmInstallFresh)
+            draw_pill_btn(mut v, "u_cancel", "Cancel", c_oneui_divider(), c_oneui_text(), true, false, .CloseUpdateDialog)
+        }
+
+        // Modal: Discard DSU
+        ui.kit.dialog(mut v, "dlg_discard", s.show_discard, "Discard DSU?", .Dark, .CloseDiscardDialog) { mut v =>
+            v.text("dmsg", "Permanently deletes the installed DSU and its userdata. HyperOS is untouched.", row_sub)
+            v.row("dbtns", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                draw_pill_btn(mut v, "d_no", "Cancel", c_oneui_divider(), c_oneui_text(), true, false, .CloseDiscardDialog)
+                draw_pill_btn(mut v, "d_yes", "Discard", c_oneui_danger(), c_oneui_text(), true, false, .ConfirmDiscard)
+            }
+        }
+
+        // Modal: Reboot to DSU
+        ui.kit.dialog(mut v, "dlg_reboot", s.show_reboot, "Reboot to DSU?", .Dark, .CloseRebootDialog) { mut v =>
+            let rmsg = if s.dsu.sticky {
+                "Sticky mode is ON — stays in DSU across reboots until discarded."
+            } else {
+                "One-shot mode is ON — normal reboot returns to HyperOS."
+            }
+            v.text("rmsg", rmsg, row_sub)
+            v.row("rbtns", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                draw_pill_btn(mut v, "r_no", "Cancel", c_oneui_divider(), c_oneui_text(), true, false, .CloseRebootDialog)
+                draw_pill_btn(mut v, "r_yes", "Reboot", c_oneui_accent(), c_oneui_text(), true, false, .ConfirmReboot)
+            }
+        }
+    }
+}
+
+fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Refresh => { s.pending = .Refresh }
+        .ToggleEnable => { s.pending = .ToggleEnable }
+        .ToggleSticky => { s.pending = .ToggleSticky }
+        .OpenPicker => {
+            s.picker_open = true
+            s.pending = .ListDir
+        }
+        .ClosePicker => { s.picker_open = false }
+        .BrowseUp => {
+            s.picker_dir = parent_dir(s.picker_dir)
+            s.pending = .ListDir
+        }
+        .PickEntry(idx) => {
+            if idx < s.picker_entries.len() {
+                let e = s.picker_entries[idx]
+                let next = if s.picker_dir == "/" { "/${e.name}" } else { "${s.picker_dir}/${e.name}" }
+                if e.is_dir {
+                    s.picker_dir = next
+                    s.pending = .ListDir
+                } else {
+                    s.selected_path = next
+                    s.picker_open = false
+                    s.pending = .PickFileSize
+                }
+            }
+        }
+        .ToggleStorageMenu => { s.storage_open = !s.storage_open }
+        .SelectStorage(idx) => {
+            if idx < 4u64 { s.storage_idx = idx }
+            s.storage_open = false
+        }
+        .ClickMainButton => {
+            let show_reboot = s.dsu.installed && s.selected_path.is_empty()
+            if show_reboot {
+                s.show_reboot = true
+            } else if !s.selected_path.is_empty() {
+                if s.dsu.installed {
+                    s.show_update = true
+                } else {
+                    s.show_progress = true
+                    s.installing = true
+                    s.progress_pct = 5u64
+                    s.progress_msg = "Starting install..."
+                    s.pending = .StartFresh
+                }
+            }
+        }
+        .OpenDiscardDialog => { s.show_discard = true }
+        .CloseDiscardDialog => { s.show_discard = false }
+        .ConfirmDiscard => {
+            s.show_discard = false
+            s.pending = .Discard
+        }
+        .OpenRebootDialog => { s.show_reboot = true }
+        .CloseRebootDialog => { s.show_reboot = false }
+        .ConfirmReboot => {
+            s.show_reboot = false
+            s.pending = .Reboot
+        }
+        .OpenPartitionsDialog => { s.show_partitions = true }
+        .ClosePartitionsDialog => { s.show_partitions = false }
+        .CloseUpdateDialog => { s.show_update = false }
+        .ConfirmInstallFresh => {
+            s.show_update = false
+            s.show_progress = true
+            s.installing = true
+            s.progress_pct = 5u64
+            s.progress_msg = "Starting fresh install..."
+            s.pending = .StartFresh
+        }
+        .ConfirmInstallKeep => {
+            s.show_update = false
+            s.show_progress = true
+            s.installing = true
+            s.progress_pct = 5u64
+            s.progress_msg = "Backing up userdata..."
+            s.pending = .StartKeep
+        }
+    }
+    move cmds
+}
+
+fn flush_pending(mut s: AppState) -> bool needs { DsuSys } {
+    let op = s.pending
+    s.pending = .None
+    match op {
+        .None => return false
+        .Refresh => { s.dsu = fetch_status() }
+        .ToggleEnable => {
+            if s.dsu.installed {
+                let _ = set_enable(!s.dsu.enabled, s.dsu.sticky)
+                s.dsu = fetch_status()
+            }
+        }
+        .ToggleSticky => {
+            let show_reboot = s.dsu.installed && s.selected_path.is_empty()
+            if show_reboot {
+                let _ = set_enable(true, !s.dsu.sticky)
+                s.dsu = fetch_status()
+            } else {
+                s.install_sticky = !s.install_sticky
+            }
+        }
+        .ListDir => { s.picker_entries = list_dir(s.picker_dir) }
+        .PickFileSize => { s.selected_size = file_size_bytes(s.selected_path) }
+        .StartFresh => {
+            let _ = start_install_bg(s.selected_path, STORAGE_BYTES[s.storage_idx], false, s.install_sticky)
+        }
+        .StartKeep => {
+            let _ = start_install_bg(s.selected_path, STORAGE_BYTES[s.storage_idx], true, s.install_sticky)
+        }
+        .Discard => {
+            let _ = discard_dsu()
+            s.dsu = fetch_status()
+        }
+        .Reboot => {
+            if !s.dsu.enabled { let _ = set_enable(true, s.dsu.sticky) }
+            reboot_dsu()
+        }
+    }
+    true
+}
+
+fn poll_install_progress(mut s: AppState, now_ns: u64) needs { DsuSys } {
+    if !s.installing { return }
+    if now_ns > s.last_poll_ns && now_ns - s.last_poll_ns < 300_000_000u64 { return }
+    s.last_poll_ns = now_ns
+
+    let raw = read_text_file("/data/local/tmp/.blood_dsu_prog")
+    let done = false
+    for line in raw.lines() {
+        let t = line.trim()
+        if t.starts_with("PCT=") { s.progress_pct = parse_u64_prefix(t[4u64..t.len()]) }
+        else if t.starts_with("MSG=") { s.progress_msg = t[4u64..t.len()].clone() }
+        else if t == "DONE=1" { done = true }
+    }
+    let logs = read_text_file("/data/local/tmp/.blood_dsu_log")
+    if !logs.is_empty() { s.log_text = logs }
+    if done {
+        s.installing = false
+        s.dsu = fetch_status()
+        if s.progress_pct == 100u64 {
+            s.selected_path = ""
+            s.selected_size = 0u64
+        }
+    }
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: Option<std.ffi.Ptr<u8>>, snapshot_len: std.ffi.CSize) -> u64 needs { DsuSys } {
+    let _ = snapshot
+    let _ = snapshot_len
+    let app = AppState {}
+    app.dsu = fetch_status()
+    let surface = ui.android.Surface.new<Msg>(512u64, ui.tokens.Theme.Dark)
+    let holder = Holder { surface: move surface, app: move app }
+    match std.hot.try_box_new<Holder>(move holder) {
+        .Ok(h) => h
+        .Err(_) => 0u64
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool {
+    std.hot.try_box_drop<Holder>(handle)
+}
+
+@export("blood_android_event")
+pub fn event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: Option<std.ffi.Ptr<u8>>,
+    text_len: std.ffi.CSize,
+) -> u32 needs { ui.WindowHost, DsuSys } {
+    let _ = reduce_motion
+    let _ = text
+    let _ = text_len
+    let .Some(holder) = std.hot.try_box_take<Holder>(handle) else { return 0u32 }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    ui.android.route_with(mut holder.surface.inner.window, mut holder.app, ev, draw, on)
+    if flush_pending(mut holder.app) {
+        holder.surface.inner.window.invalidate()
+    }
+    if kind == ui.engine.EV_TICK {
+        poll_install_progress(mut holder.app, now_ns)
+        holder.surface.frame_with(holder.app, handle, draw)
+    }
+    let req = holder.surface.requests(0u32, holder.dirty)
+    if holder.app.installing {
+        req = req | ui.android.REQ_WANTS_FRAME
+    }
+    holder.dirty = false
+    let _ = std.hot.try_box_put<Holder>(handle, move holder)
+    req
+}
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, out: Option<std.ffi.MutPtr<u8>>, cap: std.ffi.CSize) -> u64 {
+    let _ = handle
+    let _ = out
+    let _ = cap
+    0u64
+}

@@ -1,0 +1,271 @@
+namespace oneui_dsu_blood
+
+extern service DsuSys {
+    fn exec(cmd: [u8], mut out: [u8]) -> u64 = "blood_dsu_exec"
+    fn spawn_bg(cmd: [u8]) -> u32 = "blood_dsu_spawn_bg"
+    fn data_free() -> u64 = "blood_dsu_data_free"
+    fn data_total() -> u64 = "blood_dsu_data_total"
+    fn read_file(path: [u8], mut out: [u8]) -> u64 = "blood_dsu_read_file"
+}
+
+pub struct DsuState {
+    pub has_root: bool = false
+    pub loaded: bool = false
+    pub installed: bool = false
+    pub enabled: bool = false
+    pub sticky: bool = false
+    pub userdata_bytes: u64 = 0u64
+    pub data_free_bytes: u64 = 0u64
+    pub partitions: Vec<str> = []
+}
+
+pub struct FileEntry {
+    pub name: str
+    pub is_dir: bool
+}
+
+pub fn shell_quote(s: str) -> str {
+    let out: str = "'"
+    out.push(s.replace("'", "'\"'\"'"))
+    out.push("'")
+    out
+}
+
+pub fn exec_capture(cmd: str) -> str needs { DsuSys } {
+    let buf: Vec<u8> = []
+    for _ in 0..16384u64 { buf.push(0u8) }
+    let cbytes = std.bytes.of_str(cmd)
+    let n = DsuSys.exec(cbytes.view_of(), mut buf)
+    if n == 0u64 { return "" }
+    let slice = buf[0u64..n]
+    std.text.from_utf8_slice(slice) ?? ""
+}
+
+pub fn read_text_file(path: str) -> str needs { DsuSys } {
+    let buf: Vec<u8> = []
+    for _ in 0..16384u64 { buf.push(0u8) }
+    let pbytes = std.bytes.of_str(path)
+    let n = DsuSys.read_file(pbytes.view_of(), mut buf)
+    if n == 0u64 { return "" }
+    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
+}
+
+pub fn format_gib(bytes: u64) -> str {
+    if bytes == 0u64 { return "—" }
+    let gib_100 = (bytes * 100u64) / (1024u64 * 1024u64 * 1024u64)
+    if gib_100 >= 100u64 {
+        let whole = gib_100 / 100u64
+        let frac = gib_100 % 100u64
+        if frac < 10u64 { return "${whole}.0${frac} GB" }
+        return "${whole}.${frac} GB"
+    }
+    let mib_10 = (bytes * 10u64) / (1024u64 * 1024u64)
+    let whole = mib_10 / 10u64
+    let frac = mib_10 % 10u64
+    "${whole}.${frac} MB"
+}
+
+pub fn parse_u64_prefix(s: str) -> u64 {
+    let trimmed = s.trim()
+    let val: u64 = 0u64
+    let seen = false
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            val = val * 10u64 + (b - 48u8).to_u64()
+            seen = true
+        } else {
+            break
+        }
+    }
+    if seen { val } else { 0u64 }
+}
+
+pub fn fetch_status() -> DsuState needs { DsuSys } {
+    let out = DsuState {}
+    out.loaded = true
+    out.data_free_bytes = DsuSys.data_free()
+
+    let script = "su -c 'id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
+    let raw = exec_capture(script)
+    if !raw.contains("uid=0") {
+        out.has_root = false
+        return out
+    }
+    out.has_root = true
+
+    let section: u64 = 0u64
+    let one_shot = true
+    for line in raw.lines() {
+        let t = line.trim()
+        if t == "__SEP_STATUS__" { section = 1u64; continue }
+        if t == "__SEP_ONESHOT__" { section = 2u64; continue }
+        if t == "__SEP_UD__" { section = 3u64; continue }
+
+        if section == 1u64 {
+            if t == "installed" { out.installed = true }
+            else if t == "enabled" { out.enabled = true }
+            else if t == "disabled" { out.enabled = false }
+            else if t.starts_with("installed:") {
+                let rest = t[10u64..t.len()].clone()
+                let trimmed = rest.trim()
+                let clean = if trimmed.ends_with("_gsi") {
+                    trimmed[0u64..(trimmed.len() - 4u64)].clone()
+                } else {
+                    trimmed.clone()
+                }
+                if !clean.is_empty() {
+                    out.partitions.push(clean)
+                }
+            }
+        } else if section == 2u64 {
+            if t == "0" { one_shot = false }
+            else if t == "1" { one_shot = true }
+        } else if section == 3u64 {
+            let sz = parse_u64_prefix(t)
+            if sz > 0u64 { out.userdata_bytes = sz }
+        }
+    }
+    out.sticky = out.enabled && !one_shot
+    out
+}
+
+pub fn list_dir(dir: str) -> Vec<FileEntry> needs { DsuSys } {
+    let items: Vec<FileEntry> = []
+    let q = shell_quote(dir)
+    let cmd = "su -c 'ls -1Ap $q 2>/dev/null'"
+    let raw = exec_capture(cmd)
+    for line in raw.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if t.ends_with("/") {
+            let name = t[0u64..(t.len() - 1u64)].clone()
+            if !name.is_empty() && !name.starts_with(".") {
+                items.push(FileEntry { name, is_dir: true })
+            }
+        } else {
+            let is_img = t.ends_with(".img") || t.ends_with(".IMG")
+                || t.ends_with(".gz") || t.ends_with(".GZ")
+                || t.ends_with(".zip") || t.ends_with(".ZIP")
+            if is_img {
+                items.push(FileEntry { name: t, is_dir: false })
+            }
+        }
+    }
+    items
+}
+
+pub fn set_enable(enable: bool, sticky: bool) -> bool needs { DsuSys } {
+    let cmd = if !enable {
+        "su -c 'gsi_tool disable 2>&1; echo __RC__=$?'"
+    } else if sticky {
+        "su -c 'gsi_tool enable 2>&1; echo __RC__=$?; printf 0 > /metadata/gsi/dsu/one_shot_boot'"
+    } else {
+        "su -c 'gsi_tool enable -s 2>&1; echo __RC__=$?; printf 1 > /metadata/gsi/dsu/one_shot_boot'"
+    }
+    let raw = exec_capture(cmd)
+    raw.contains("__RC__=0")
+}
+
+pub fn discard_dsu() -> bool needs { DsuSys } {
+    let raw = exec_capture("su -c 'gsi_tool wipe 2>&1; echo __RC__=$?'")
+    raw.contains("__RC__=0")
+}
+
+pub fn reboot_dsu() needs { DsuSys } {
+    let cb = std.bytes.of_str("su -c 'svc power reboot || reboot'")
+    let _ = DsuSys.spawn_bg(cb.view_of())
+}
+
+pub fn file_size_bytes(path: str) -> u64 needs { DsuSys } {
+    let q = shell_quote(path)
+    let raw = exec_capture("su -c 'stat -c%s $q 2>/dev/null || echo 0'")
+    parse_u64_prefix(raw)
+}
+
+/// Starts background DSU installation via pure root shell + gsi_tool, writing
+/// structured progress lines to /data/local/tmp/.blood_dsu_prog:
+///   PCT=<0..100>
+///   MSG=<short message>
+///   DONE=<0|1>
+///   ERR=<0|1>
+///   LOG=<line>
+pub fn start_install_bg(path: str, ud_bytes: u64, keep_userdata: bool, sticky: bool) -> bool needs { DsuSys } {
+    let qpath = shell_quote(path)
+    let prog = "/data/local/tmp/.blood_dsu_prog"
+    let logf = "/data/local/tmp/.blood_dsu_log"
+    let scriptf = "/data/local/tmp/.blood_dsu_run.sh"
+    let flag_enable = if sticky { "gsi_tool enable" } else { "gsi_tool enable -s" }
+    let oneshot_val = if sticky { "0" } else { "1" }
+    let keep_val = if keep_userdata { "1" } else { "0" }
+
+    let sh: str = "#!/system/bin/sh\n"
+    sh.push("PROG=\"$prog\"\n")
+    sh.push("LOGF=\"$logf\"\n")
+    sh.push("SRC=$qpath\n")
+    sh.push("UD=$ud_bytes\n")
+    sh.push("KEEP=$keep_val\n")
+    sh.push("report() { printf \"PCT=%s\\nMSG=%s\\nDONE=%s\\nERR=%s\\n\" \"$$1\" \"$$2\" \"$$3\" \"$$4\" > \"$$PROG\"; }\n")
+    sh.push("log() { echo \"$$1\" >> \"$$LOGF\"; }\n")
+    sh.push(": > \"$$LOGF\"\n")
+    sh.push("report 5 \"Starting install...\" 0 0\n")
+    sh.push("log \"Source: $$SRC\"\n")
+    sh.push("TMP_IMG=/data/local/tmp/.blood_dsu_sys.img\n")
+    sh.push("BAK_UD=/data/gsi/.blood_keep_ud\n")
+    sh.push("BAK_ENC=/metadata/vold/metadata_encryption/.blood_keep_enc\n")
+    sh.push("if [ \"$$KEEP\" = \"1\" ] && [ -f /data/gsi/dsu/dsu/userdata_gsi.img.0000 ]; then\n")
+    sh.push("  UD=$$(stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000)\n")
+    sh.push("  rm -rf \"$$BAK_UD\" \"$$BAK_ENC\"\n")
+    sh.push("  mv /data/gsi/dsu/dsu/userdata_gsi.img.0000 \"$$BAK_UD\" && log \"Backed up userdata ($$UD bytes)\"\n")
+    sh.push("  [ -d /metadata/vold/metadata_encryption/dsu/dsu ] && mv /metadata/vold/metadata_encryption/dsu/dsu \"$$BAK_ENC\"\n")
+    sh.push("fi\n")
+    sh.push("case \"$$SRC\" in\n")
+    sh.push("  *.gz|*.GZ)\n")
+    sh.push("    report 15 \"Decompressing .gz image...\" 0 0\n")
+    sh.push("    log \"Decompressing gzip image...\"\n")
+    sh.push("    rm -f \"$$TMP_IMG\"\n")
+    sh.push("    zcat \"$$SRC\" > \"$$TMP_IMG\" 2>>\"$$LOGF\" || { report 0 \"Decompress failed\" 1 1; rm -f \"$$TMP_IMG\"; exit 1; }\n")
+    sh.push("    IMG=\"$$TMP_IMG\"\n")
+    sh.push("    ;;\n")
+    sh.push("  *.img|*.IMG)\n")
+    sh.push("    IMG=\"$$SRC\"\n")
+    sh.push("    ;;\n")
+    sh.push("  *.zip|*.ZIP)\n")
+    sh.push("    report 10 \"Use Kotlin/Java build or single .img/.gz for zip\" 1 1\n")
+    sh.push("    log \"Note: .zip/payload.bin native Blood extractor coming next\"\n")
+    sh.push("    exit 1\n")
+    sh.push("    ;;\n")
+    sh.push("  *)\n")
+    sh.push("    report 0 \"Unsupported file type\" 1 1\n")
+    sh.push("    exit 1\n")
+    sh.push("    ;;\n")
+    sh.push("esac\n")
+    sh.push("SZ=$$(stat -c%s \"$$IMG\")\n")
+    sh.push("log \"Image size: $$SZ bytes, Userdata: $$UD bytes\"\n")
+    sh.push("report 45 \"Flashing system via gsi_tool...\" 0 0\n")
+    sh.push("gsi_tool wipe >>\"$$LOGF\" 2>&1 || true\n")
+    sh.push("gsi_tool install --gsi-size \"$$SZ\" --userdata-size \"$$UD\" --no-reboot < \"$$IMG\" >>\"$$LOGF\" 2>&1 || { report 0 \"gsi_tool install failed\" 1 1; rm -f \"$$TMP_IMG\"; exit 1; }\n")
+    sh.push("rm -f \"$$TMP_IMG\"\n")
+    sh.push("if [ \"$$KEEP\" = \"1\" ] && [ -f \"$$BAK_UD\" ]; then\n")
+    sh.push("  report 85 \"Restoring userdata...\" 0 0\n")
+    sh.push("  log \"Restoring userdata in-place...\"\n")
+    sh.push("  dd if=\"$$BAK_UD\" of=/data/gsi/dsu/dsu/userdata_gsi.img.0000 bs=1048576 conv=notrunc >>\"$$LOGF\" 2>&1\n")
+    sh.push("  rm -f \"$$BAK_UD\"\n")
+    sh.push("  if [ -d \"$$BAK_ENC\" ]; then\n")
+    sh.push("    rm -rf /metadata/vold/metadata_encryption/dsu/dsu\n")
+    sh.push("    mkdir -p /metadata/vold/metadata_encryption/dsu\n")
+    sh.push("    mv \"$$BAK_ENC\" /metadata/vold/metadata_encryption/dsu/dsu\n")
+    sh.push("    restorecon -RF /metadata/vold/metadata_encryption/dsu/dsu 2>/dev/null || true\n")
+    sh.push("  fi\n")
+    sh.push("fi\n")
+    sh.push("$flag_enable >>\"$$LOGF\" 2>&1 || true\n")
+    sh.push("printf $oneshot_val > /metadata/gsi/dsu/one_shot_boot\n")
+    sh.push("log \"INSTALL COMPLETE!\"\n")
+    sh.push("report 100 \"Installation complete! Ready to reboot.\" 1 0\n")
+
+    let write_cmd = "su -c 'cat <<\"EOF_BLOOD\" > $scriptf\n${sh}EOF_BLOOD\nchmod 755 $scriptf'"
+    let _ = exec_capture(write_cmd)
+    let launch_cmd = "su -c 'sh $scriptf'"
+    let lb = std.bytes.of_str(launch_cmd)
+    DsuSys.spawn_bg(lb.view_of()) == 1u32
+}

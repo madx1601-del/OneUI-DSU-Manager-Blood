@@ -1,0 +1,11 @@
+# Build artifacts
+lib/
+*.apk
+*.apk.idsig
+*.idsig
+*.so
+*.o
+
+# Local
+.DS_Store
+Thumbs.db
