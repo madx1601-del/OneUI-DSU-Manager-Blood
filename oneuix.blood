@@ -1,33 +1,101 @@
-/// Exact port of Koch2333/Oneuix design tokens, motion curves & animated components
-/// for pure Blood + Vulkan. Values taken verbatim from OneuixTheme.kt & OneuixMotion.kt.
+/// Exact port of Koch2333/Oneuix design tokens (Light + Dark), motion curves,
+/// draggable switch, press-recoil buttons, squeezing 4-dot spinner, and animated
+/// dialogs/popups for pure Blood + Vulkan.
 namespace oneui_dsu_blood
 
 // ---------------------------------------------------------------------------
-// Oneuix Dark Color Scheme (exact match to oneuixDarkColorScheme / ExtraColors)
+// Complete Light + Dark Oneuix Palette (verbatim from OneuixTheme.kt)
 // ---------------------------------------------------------------------------
 
-pub fn ox_primary() -> ui.Color { ui.Color.from_rgb(0x81B9FFu32, 1.0) }
-pub fn ox_on_primary() -> ui.Color { ui.Color.from_rgb(0x002F60u32, 1.0) }
-pub fn ox_primary_container() -> ui.Color { ui.Color.from_rgb(0x163D69u32, 1.0) }
-pub fn ox_on_primary_container() -> ui.Color { ui.Color.from_rgb(0xDCEBFFu32, 1.0) }
-pub fn ox_bg() -> ui.Color { ui.Color.from_rgb(0x000000u32, 1.0) }
-pub fn ox_surface() -> ui.Color { ui.Color.from_rgb(0x17171Au32, 1.0) }
-pub fn ox_on_surface() -> ui.Color { ui.Color.from_rgb(0xFAFAFFu32, 1.0) }
-pub fn ox_surface_variant() -> ui.Color { ui.Color.from_rgb(0x2D2D30u32, 1.0) }
-pub fn ox_on_surface_variant() -> ui.Color { ui.Color.from_rgb(0xB7B7BBu32, 1.0) }
-pub fn ox_outline_variant() -> ui.Color { ui.Color.from_rgb(0x3A3A3Du32, 1.0) }
+@derive(Copy)
+pub struct OneuixPalette {
+    pub primary: ui.Color
+    pub on_primary: ui.Color
+    pub primary_container: ui.Color
+    pub on_primary_container: ui.Color
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub on_surface: ui.Color
+    pub surface_variant: ui.Color
+    pub on_surface_variant: ui.Color
+    pub outline_variant: ui.Color
+    pub section_header: ui.Color
+    pub switch_track_off: ui.Color
+    pub switch_thumb_off_stroke: ui.Color
+    pub progress_color: ui.Color
+    pub progress_dot_head: ui.Color
+    pub progress_track: ui.Color
+    pub ripple: ui.Color
+    pub popup_bg: ui.Color
+    pub popup_divider: ui.Color
+    pub dialog_body: ui.Color
+    pub destructive: ui.Color
+    pub thumb_white: ui.Color
+    pub scrim_alpha: f32
+    pub shadow_alpha: f32
+}
 
-pub fn ox_section_header() -> ui.Color { ui.Color.from_rgb(0x99999Eu32, 1.0) }
-pub fn ox_switch_track_off() -> ui.Color { ui.Color.from_rgb(0x636368u32, 1.0) }
-pub fn ox_switch_thumb_off_stroke() -> ui.Color { ui.Color.from_rgb(0x8F8F8Fu32, 1.0) }
-pub fn ox_progress_color() -> ui.Color { ui.Color.from_rgb(0x387AFFu32, 1.0) }
-pub fn ox_progress_dot_head() -> ui.Color { ui.Color.from_rgb(0x23C492u32, 1.0) }
-pub fn ox_progress_track() -> ui.Color { ui.Color.from_rgb(0xC9C9CCu32, 0.45) }
-pub fn ox_popup_bg() -> ui.Color { ui.Color.from_rgb(0x3A3A3Du32, 1.0) }
-pub fn ox_popup_divider() -> ui.Color { ui.Color.from_rgb(0x77777Au32, 1.0) }
-pub fn ox_dialog_body() -> ui.Color { ui.Color.from_rgb(0xEAEAEBu32, 1.0) }
-pub fn ox_destructive() -> ui.Color { ui.Color.from_rgb(0xFC6C65u32, 1.0) }
-pub fn ox_thumb_white() -> ui.Color { ui.Color.from_rgb(0xFCFCFFu32, 1.0) }
+pub fn oneuix_dark_palette() -> OneuixPalette {
+    OneuixPalette {
+        primary: ui.Color.from_rgb(0x81B9FFu32, 1.0)
+        on_primary: ui.Color.from_rgb(0x002F60u32, 1.0)
+        primary_container: ui.Color.from_rgb(0x163D69u32, 1.0)
+        on_primary_container: ui.Color.from_rgb(0xDCEBFFu32, 1.0)
+        bg: ui.Color.from_rgb(0x000000u32, 1.0)
+        surface: ui.Color.from_rgb(0x17171Au32, 1.0)
+        on_surface: ui.Color.from_rgb(0xFAFAFFu32, 1.0)
+        surface_variant: ui.Color.from_rgb(0x2D2D30u32, 1.0)
+        on_surface_variant: ui.Color.from_rgb(0xB7B7BBu32, 1.0)
+        outline_variant: ui.Color.from_rgb(0x3A3A3Du32, 1.0)
+        section_header: ui.Color.from_rgb(0x99999Eu32, 1.0)
+        switch_track_off: ui.Color.from_rgb(0x636368u32, 1.0)
+        switch_thumb_off_stroke: ui.Color.from_rgb(0x8F8F8Fu32, 1.0)
+        progress_color: ui.Color.from_rgb(0x387AFFu32, 1.0)
+        progress_dot_head: ui.Color.from_rgb(0x23C492u32, 1.0)
+        progress_track: ui.Color.from_rgb(0xC9C9CCu32, 0.45)
+        ripple: ui.Color.from_rgb(0xFFFFFFu32, 0.20)
+        popup_bg: ui.Color.from_rgb(0x3A3A3Du32, 1.0)
+        popup_divider: ui.Color.from_rgb(0x77777Au32, 1.0)
+        dialog_body: ui.Color.from_rgb(0xEAEAEBu32, 1.0)
+        destructive: ui.Color.from_rgb(0xFC6C65u32, 1.0)
+        thumb_white: ui.Color.from_rgb(0xFCFCFFu32, 1.0)
+        scrim_alpha: 0.56
+        shadow_alpha: 0.42
+    }
+}
+
+pub fn oneuix_light_palette() -> OneuixPalette {
+    OneuixPalette {
+        primary: ui.Color.from_rgb(0x0065CBu32, 1.0)
+        on_primary: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+        primary_container: ui.Color.from_rgb(0xDCEBFFu32, 1.0)
+        on_primary_container: ui.Color.from_rgb(0x003366u32, 1.0)
+        bg: ui.Color.from_rgb(0xF1F1F3u32, 1.0)
+        surface: ui.Color.from_rgb(0xFCFCFFu32, 1.0)
+        on_surface: ui.Color.from_rgb(0x010102u32, 1.0)
+        surface_variant: ui.Color.from_rgb(0xF1F1F3u32, 1.0)
+        on_surface_variant: ui.Color.from_rgb(0x636368u32, 1.0)
+        outline_variant: ui.Color.from_rgb(0xE4E4E7u32, 1.0)
+        section_header: ui.Color.from_rgb(0x848487u32, 1.0)
+        switch_track_off: ui.Color.from_rgb(0x99999Eu32, 1.0)
+        switch_thumb_off_stroke: ui.Color.from_rgb(0x8C8C8Cu32, 1.0)
+        progress_color: ui.Color.from_rgb(0x387AFFu32, 1.0)
+        progress_dot_head: ui.Color.from_rgb(0x23C492u32, 1.0)
+        progress_track: ui.Color.from_rgb(0xC9C9CCu32, 0.45)
+        ripple: ui.Color.from_rgb(0x000000u32, 0.10)
+        popup_bg: ui.Color.from_rgb(0xFCFCFFu32, 1.0)
+        popup_divider: ui.Color.from_rgb(0xA6A6A9u32, 1.0)
+        dialog_body: ui.Color.from_rgb(0x252528u32, 1.0)
+        destructive: ui.Color.from_rgb(0xD93E36u32, 1.0)
+        thumb_white: ui.Color.from_rgb(0xFCFCFFu32, 1.0)
+        scrim_alpha: 0.40
+        shadow_alpha: 0.22
+    }
+}
+
+pub fn oneuix_palette(is_dark: bool) -> OneuixPalette {
+    if is_dark { oneuix_dark_palette() } else { oneuix_light_palette() }
+}
 
 // ---------------------------------------------------------------------------
 // Exact OneuixDimensions constants (dp / sp)
@@ -44,12 +112,14 @@ pub const OX_SWBAR_PAD: f32 = 20.0
 pub const OX_ROW_PAD_X: f32 = 18.0
 pub const OX_ROW_PAD_Y: f32 = 14.0
 pub const OX_DIVIDER_INSET: f32 = 16.0
-pub const OX_DIVIDER_THICKNESS: f32 = 0.75
+pub const OX_DIVIDER_THICKNESS: f32 = 0.5
 pub const OX_SWITCH_W: f32 = 35.0
 pub const OX_SWITCH_H: f32 = 20.0
 pub const OX_SWITCH_THUMB: f32 = 16.0
 pub const OX_PROGRESS_H: f32 = 4.0
 pub const OX_HEADER_TITLE_SP: f32 = 34.0
+pub const OX_HEADER_COLLAPSED_H: f32 = 64.0
+pub const OX_HEADER_COLLAPSED_SP: f32 = 20.0
 pub const OX_HEADER_SUB_SP: f32 = 14.0
 
 // ---------------------------------------------------------------------------
@@ -57,12 +127,18 @@ pub const OX_HEADER_SUB_SP: f32 = 14.0
 // ---------------------------------------------------------------------------
 
 pub const OX_SWITCH_MS: f32 = 300.0
+pub const OX_RECOIL_PRESS_MS: f32 = 100.0
+pub const OX_RECOIL_RELEASE_MS: f32 = 350.0
+pub const OX_RECOIL_SCALE_LIST: f32 = 0.98
+pub const OX_RECOIL_SCALE_BUTTON: f32 = 0.96
 pub const OX_POPUP_ENTER_MS: f32 = 350.0
 pub const OX_POPUP_EXIT_MS: f32 = 200.0
 pub const OX_POPUP_INITIAL_SCALE: f32 = 0.8
 pub const OX_DIALOG_MS: f32 = 300.0
 pub const OX_DIALOG_TRANSLATE_DP: f32 = 36.0
-pub const OX_SPINNER_CYCLE_S: f32 = 0.983
+pub const OX_SPINNER_CYCLE_MS: f32 = 983.0
+pub const OX_BACK_MIN_SCALE: f32 = 0.90
+pub const OX_PI: f32 = 3.14159265
 
 pub fn ox_clamp01(x: f32) -> f32 {
     if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
@@ -70,6 +146,27 @@ pub fn ox_clamp01(x: f32) -> f32 {
 
 pub fn ox_lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+/// Fast pure-math sin(radians) via range-reduction + 7th-order Taylor polynomial.
+/// Accurate to < 0.0002 over the full circle, zero heap allocations.
+pub fn ox_sin_deg(deg: f32) -> f32 {
+    let d = deg
+    while d > 180.0 { d = d - 360.0 }
+    while d < -180.0 { d = d + 360.0 }
+    // Fold into [-90, 90]
+    if d > 90.0 { d = 180.0 - d }
+    else if d < -90.0 { d = -180.0 - d }
+    let x = d * (OX_PI / 180.0)
+    let x2 = x * x
+    let x3 = x2 * x
+    let x5 = x3 * x2
+    let x7 = x5 * x2
+    x - x3 * 0.16666667 + x5 * 0.008333333 - x7 * 0.0001984127
+}
+
+pub fn ox_cos_deg(deg: f32) -> f32 {
+    ox_sin_deg(deg + 90.0)
 }
 
 /// Exact cubic-bezier evaluator using Newton-Raphson iterations.
@@ -104,6 +201,21 @@ pub fn ox_ease_sine_in_out_33(x: f32) -> f32 {
     ox_cubic_bezier(0.33, 0.0, 0.67, 1.0, x)
 }
 
+/// FastOutSlowInEasing: cubic(0.4, 0, 0.2, 1)
+pub fn ox_ease_fast_out_slow_in(x: f32) -> f32 {
+    ox_cubic_bezier(0.4, 0.0, 0.2, 1.0, x)
+}
+
+/// LinearOutSlowInEasing: cubic(0, 0, 0.2, 1)
+pub fn ox_ease_linear_out_slow_in(x: f32) -> f32 {
+    ox_cubic_bezier(0.0, 0.0, 0.2, 1.0, x)
+}
+
+/// PredictiveBack: cubic(0.1, 0.1, 0, 1)
+pub fn ox_ease_predictive_back(x: f32) -> f32 {
+    ox_cubic_bezier(0.1, 0.1, 0.0, 1.0, x)
+}
+
 /// Step a linear 0..1 animation progress toward `target` (0.0 or 1.0).
 /// Returns true if still moving.
 pub fn ox_step_anim(mut val: f32, target: f32, dt_ms: f32, duration_ms: f32) -> bool {
@@ -117,24 +229,58 @@ pub fn ox_step_anim(mut val: f32, target: f32, dt_ms: f32, duration_ms: f32) -> 
     } else if val > target {
         val = std.num.max<f32>(target, val - delta)
     }
-    std.f32.abs(val - target) > 0.001
+    if std.f32.abs(val - target) <= 0.005 {
+        val = target
+        return false
+    }
+    true
 }
 
-/// OneuixSwitch (exact SESL 35x20dp capsule, 16dp thumb + 2dp ring, Elastic50 animated!)
+/// Step a recoil animation (100ms linear press, 350ms release toward 0).
+pub fn ox_step_recoil(mut val: f32, pressed: bool, dt_ms: f32) -> bool {
+    let target: f32 = if pressed { 1.0 } else { 0.0 }
+    let dur: f32 = if pressed { OX_RECOIL_PRESS_MS } else { OX_RECOIL_RELEASE_MS }
+    ox_step_anim(mut val, target, dt_ms, dur)
+}
+
+/// Blend an RGB flat press highlight (`pal.ripple`) over a surface color.
+pub fn ox_blend_press(base: ui.Color, pal: OneuixPalette, amount: f32) -> ui.Color {
+    let t = ox_clamp01(amount) * pal.ripple.a
+    if t <= 0.001 { return base }
+    let opaque_ripple = ui.Color { r: pal.ripple.r, g: pal.ripple.g, b: pal.ripple.b, a: 1.0 }
+    ui.Color.mix_srgb(base, opaque_ripple, t)
+}
+
+// ---------------------------------------------------------------------------
+// Draggable OneuixSwitch (35x20dp capsule, 16dp thumb + 2dp ring, drag stretch,
+// pressed halo, Elastic50 300ms animation — exact parity with Components.kt!)
+// ---------------------------------------------------------------------------
+
 pub fn oneuix_switch<Msg>(
     mut v: ui.View<Msg>,
     key: str,
-    checked: bool,
+    pal: OneuixPalette,
     anim_raw: f32,
+    halo_raw: f32,
+    dragging: bool,
     disabled: bool,
-    move msg: Msg,
+    move click_msg: Msg,
+    drag_cb: |ui.DragEvent| -> Option<Msg>,
 ) {
-    let _ = checked
-    let p = ox_ease_elastic50(ox_clamp01(anim_raw))
-    let track_bg = ui.Color.mix_srgb(ox_switch_track_off(), ox_progress_color(), p)
-    let ring_col = ui.Color.mix_srgb(ox_switch_thumb_off_stroke(), ox_progress_color(), p)
+    let p = if dragging { ox_clamp01(anim_raw) } else { ox_ease_elastic50(ox_clamp01(anim_raw)) }
+    let track_bg = ui.Color.mix_srgb(pal.switch_track_off, pal.progress_color, p)
+    let ring_col = ui.Color.mix_srgb(pal.switch_thumb_off_stroke, pal.progress_color, p)
     let alpha: f32 = if disabled { 0.38 } else { 1.0 }
 
+    // Mid-travel / drag thumb stretch (elastic pill feel)
+    let mid_stretch = 1.0 - std.f32.abs(p * 2.0 - 1.0)
+    let stretch_w: f32 = if dragging { 3.5 } else { mid_stretch * 2.2 }
+    let thumb_w = OX_SWITCH_THUMB + stretch_w
+    let thumb_h = OX_SWITCH_THUMB - (if dragging { 0.8 } else { 0.0 })
+    let max_travel = OX_SWITCH_W - 4.0 - thumb_w
+    let travel = std.num.max<f32>(0.0, max_travel * p)
+
+    let halo_eased = ox_clamp01(halo_raw)
     let track_st = v.style(ui.Style {
         bg: .Some(track_bg)
         corners: .Capsule
@@ -142,49 +288,73 @@ pub fn oneuix_switch<Msg>(
         pad: ui.Insets.all(2.0)
     })
     let thumb_st = v.style(ui.Style {
-        bg: .Some(ox_thumb_white())
+        bg: .Some(pal.thumb_white)
         border_w: 2.0
         border: .Some(ring_col)
         corners: .Capsule
     })
     let touch_st = v.style(ui.Style {
         pad: ui.Insets.xy(6.0, 10.0)
-        pressed_opacity: .Some(0.75)
     })
-    // Smooth thumb travel: 0.0 -> left (0dp gap), 1.0 -> right (15dp gap inside 35-4-16 = 15dp)
-    let travel = 15.0 * p
-    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: touch_st }) { mut v =>
-        if !disabled { v.on_click(move msg) }
+    // Halo circle (27dp diameter = 13.5dp radius, matches sesl_switch_recoil_background_*)
+    let halo_st = v.style(ui.Style {
+        bg: .Some(pal.ripple.with_alpha(pal.ripple.a * halo_eased))
+        corners: .Capsule
+    })
+
+    v.stack(key, ui.Box { w: .Fixed { pt: OX_SWITCH_W + 12.0 }, h: .Fixed { pt: OX_SWITCH_H + 20.0 }, align: .Center, style: touch_st }) { mut v =>
+        if !disabled {
+            v.on_click(move click_msg)
+            v.on_drag(drag_cb)
+        }
+        // Pressed halo behind thumb
+        if halo_eased > 0.01 {
+            let hx = 2.0 + travel + (thumb_w - 27.0) * 0.5
+            let hy = (OX_SWITCH_H - 27.0) * 0.5
+            let hpos = v.style(ui.Style {
+                pad: ui.Insets { left: std.num.max<f32>(0.0, hx), top: std.num.max<f32>(0.0, hy), right: 0.0, bottom: 0.0 }
+            })
+            v.row("halo_w", ui.Box { w: .Fill, h: .Fill, style: hpos }) { mut v =>
+                v.rect("halo", ui.Box { w: .Fixed { pt: 27.0 }, h: .Fixed { pt: 27.0 }, style: halo_st })
+            }
+        }
         v.row("track", ui.Box { w: .Fixed { pt: OX_SWITCH_W }, h: .Fixed { pt: OX_SWITCH_H }, align: .Center, style: track_st }) { mut v =>
-            if travel > 0.1 {
+            if travel > 0.08 {
                 v.spacer("l", .Fixed { pt: travel }, .Fixed { pt: 0.0 })
             }
-            v.rect("thumb", ui.Box { w: .Fixed { pt: OX_SWITCH_THUMB }, h: .Fixed { pt: OX_SWITCH_THUMB }, style: thumb_st })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: thumb_w }, h: .Fixed { pt: thumb_h }, style: thumb_st })
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// OneuixButton & OneuixDestructiveButton (with press feedback, zero ripple)
+// OneuixButton & OneuixDestructiveButton (RecoilScaleButton 0.96 + flat overlay)
 // ---------------------------------------------------------------------------
 
 pub fn oneuix_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
+    pal: OneuixPalette,
     label: str,
     fill: bool,
     disabled: bool,
+    recoil_raw: f32,
     move msg: Msg,
 ) {
-    let bg = if disabled { ox_primary().with_alpha(0.38) } else { ox_primary() }
-    let fg = if disabled { ox_on_primary().with_alpha(0.55) } else { ox_on_primary() }
+    let r = ox_ease_elastic50(ox_clamp01(recoil_raw))
+    let scale = 1.0 - (1.0 - OX_RECOIL_SCALE_BUTTON) * r
+    let base_bg = if disabled { pal.primary.with_alpha(0.38) } else { pal.primary }
+    let bg = if disabled { base_bg } else { ox_blend_press(base_bg, pal, r) }
+    let fg = if disabled { pal.on_primary.with_alpha(0.55) } else { pal.on_primary }
     let st = v.style(ui.Style {
         bg: .Some(bg)
         radius: OX_BTN_RADIUS
         corners: .Rounded
+        scale: scale
+        anchor_x: 0.5
+        anchor_y: 0.5
         pad: ui.Insets.xy(20.0, 0.0)
-        hover_opacity: .Some(0.92)
-        pressed_opacity: .Some(0.76)
+        hover_opacity: .Some(0.94)
     })
     let lbl_st = v.style(ui.Style {
         font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
@@ -202,20 +372,27 @@ pub fn oneuix_button<Msg>(
 pub fn oneuix_destructive_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
+    pal: OneuixPalette,
     label: str,
     fill: bool,
     disabled: bool,
+    recoil_raw: f32,
     move msg: Msg,
 ) {
-    let bg = if disabled { ox_destructive().with_alpha(0.38) } else { ox_destructive() }
+    let r = ox_ease_elastic50(ox_clamp01(recoil_raw))
+    let scale = 1.0 - (1.0 - OX_RECOIL_SCALE_BUTTON) * r
+    let base_bg = if disabled { pal.destructive.with_alpha(0.38) } else { pal.destructive }
+    let bg = if disabled { base_bg } else { ox_blend_press(base_bg, pal, r) }
     let fg = if disabled { ui.Color.from_rgb(0xFFFFFFu32, 0.55) } else { ui.Color.from_rgb(0xFFFFFFu32, 1.0) }
     let st = v.style(ui.Style {
         bg: .Some(bg)
         radius: OX_BTN_RADIUS
         corners: .Rounded
+        scale: scale
+        anchor_x: 0.5
+        anchor_y: 0.5
         pad: ui.Insets.xy(20.0, 0.0)
-        hover_opacity: .Some(0.92)
-        pressed_opacity: .Some(0.76)
+        hover_opacity: .Some(0.94)
     })
     let lbl_st = v.style(ui.Style {
         font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
@@ -234,10 +411,10 @@ pub fn oneuix_destructive_button<Msg>(
 // OneuixPreferenceHeader & OneuixPreferenceDivider
 // ---------------------------------------------------------------------------
 
-pub fn oneuix_header<Msg>(mut v: ui.View<Msg>, key: str, title: str) {
+pub fn oneuix_header<Msg>(mut v: ui.View<Msg>, key: str, pal: OneuixPalette, title: str) {
     let st = v.style(ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-        color: .Some(ox_section_header())
+        color: .Some(pal.section_header)
     })
     let pad_st = v.style(ui.Style {
         pad: ui.Insets { left: OX_ROW_PAD_X, top: 13.0, right: OX_ROW_PAD_X, bottom: 5.0 }
@@ -247,12 +424,12 @@ pub fn oneuix_header<Msg>(mut v: ui.View<Msg>, key: str, title: str) {
     }
 }
 
-pub fn oneuix_divider<Msg>(mut v: ui.View<Msg>, key: str) {
+pub fn oneuix_divider<Msg>(mut v: ui.View<Msg>, key: str, pal: OneuixPalette) {
     let wrap_st = v.style(ui.Style {
         pad: ui.Insets.xy(OX_DIVIDER_INSET, 0.0)
     })
     let line_st = v.style(ui.Style {
-        bg: .Some(ox_outline_variant())
+        bg: .Some(pal.outline_variant)
     })
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: OX_DIVIDER_THICKNESS }, style: wrap_st }) { mut v =>
         v.rect("l", ui.Box { w: .Fill, h: .Fixed { pt: OX_DIVIDER_THICKNESS }, style: line_st })
@@ -263,7 +440,7 @@ pub fn oneuix_divider<Msg>(mut v: ui.View<Msg>, key: str) {
 // OneuixLinearProgressIndicator (exact 4dp capsule)
 // ---------------------------------------------------------------------------
 
-pub fn oneuix_progress_bar<Msg>(mut v: ui.View<Msg>, key: str, fraction: f32) {
+pub fn oneuix_progress_bar<Msg>(mut v: ui.View<Msg>, key: str, pal: OneuixPalette, fraction: f32) {
     let clamped = ui.clamp01(fraction)
     let rest = 1.0 - clamped
     let cols: [ui.GridTrack; 2] = if clamped <= 0.0 {
@@ -274,12 +451,12 @@ pub fn oneuix_progress_bar<Msg>(mut v: ui.View<Msg>, key: str, fraction: f32) {
         [.Fr { n: clamped }, .Fr { n: rest }]
     }
     let track_st = v.style(ui.Style {
-        bg: .Some(ox_progress_track())
+        bg: .Some(pal.progress_track)
         corners: .Capsule
         clip_children: true
     })
     let fill_st = v.style(ui.Style {
-        bg: .Some(ox_progress_color())
+        bg: .Some(pal.progress_color)
         corners: .Capsule
         opacity: if clamped > 0.0 { 1.0 } else { 0.0 }
     })
@@ -290,46 +467,71 @@ pub fn oneuix_progress_bar<Msg>(mut v: ui.View<Msg>, key: str, fraction: f32) {
 }
 
 // ---------------------------------------------------------------------------
-// OneuixCircularProgressIndicator (4-dot spinning green head + 3 blue dots)
+// EXACT OneuixCircularProgressIndicator (from Progress.kt):
+// - 96x96 viewport, 4 dots at 0/90/180/270 deg, radius 9/96
+// - Rotation: 0->360 deg linearly in 983ms
+// - Squeeze: orbit radius 35/96 -> 15/96 (500ms FastOutSlowIn) -> 35/96 (483ms LinearOutSlowIn)
+// - Head dot: #23C492 (progressDotHead), other 3 dots: #387AFF (progressColor)
 // ---------------------------------------------------------------------------
 
-pub fn oneuix_dot_spinner<Msg>(mut v: ui.View<Msg>, key: str, phase_deg: f32) {
-    let green = v.style(ui.Style { bg: .Some(ox_progress_dot_head()), corners: .Capsule })
-    let blue = v.style(ui.Style { bg: .Some(ox_progress_color()), corners: .Capsule })
-    let rot_st = v.style(ui.Style {
-        rotation: phase_deg
-        anchor_x: 0.5
-        anchor_y: 0.5
-    })
-    v.col(key, ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, style: rot_st }) { mut v =>
-        v.row("top", ui.Box { w: .Fill, align: .Center }) { mut v =>
-            v.space()
-            v.rect("d0", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: green })
-            v.space()
-        }
-        v.space()
-        v.row("mid", ui.Box { w: .Fill, align: .Center }) { mut v =>
-            v.rect("d3", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: blue })
-            v.space()
-            v.rect("d1", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: blue })
-        }
-        v.space()
-        v.row("bot", ui.Box { w: .Fill, align: .Center }) { mut v =>
-            v.space()
-            v.rect("d2", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: blue })
-            v.space()
+pub fn oneuix_dot_spinner<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pal: OneuixPalette,
+    extent: f32,
+    cycle_ms: f32,
+) {
+    let t_ms = cycle_ms
+    while t_ms >= OX_SPINNER_CYCLE_MS { t_ms = t_ms - OX_SPINNER_CYCLE_MS }
+    while t_ms < 0.0 { t_ms = t_ms + OX_SPINNER_CYCLE_MS }
+
+    let rot_deg = (t_ms / OX_SPINNER_CYCLE_MS) * 360.0
+    let squeeze: f32 = if t_ms <= 500.0 {
+        ox_ease_fast_out_slow_in(t_ms / 500.0)
+    } else {
+        1.0 - ox_ease_linear_out_slow_in((t_ms - 500.0) / 483.0)
+    }
+
+    let center = extent * 0.5
+    let orbit = extent * (35.0 - 20.0 * squeeze) / 96.0
+    let dot_r = extent * 9.0 / 96.0
+    let dot_d = dot_r * 2.0
+
+    let head_st = v.style(ui.Style { bg: .Some(pal.progress_dot_head), corners: .Capsule })
+    let body_st = v.style(ui.Style { bg: .Some(pal.progress_color), corners: .Capsule })
+
+    v.stack(key, ui.Box { w: .Fixed { pt: extent }, h: .Fixed { pt: extent } }) { mut v =>
+        for i in 0..4u64 {
+            let deg = rot_deg + (i.to_f32()) * 90.0
+            let dx = center + orbit * ox_cos_deg(deg) - dot_r
+            let dy = center + orbit * ox_sin_deg(deg) - dot_r
+            let pos_st = v.style(ui.Style {
+                pad: ui.Insets {
+                    left: std.num.max<f32>(0.0, dx)
+                    top: std.num.max<f32>(0.0, dy)
+                    right: 0.0
+                    bottom: 0.0
+                }
+            })
+            let dst = if i == 0u64 { head_st } else { body_st }
+            v.row("dw_${i}", ui.Box { w: .Fill, h: .Fill, style: pos_st }) { mut v =>
+                v.rect("d_${i}", ui.Box { w: .Fixed { pt: dot_d }, h: .Fixed { pt: dot_d }, style: dst })
+            }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// OneuixDialog (animated bottom-anchored: 300ms SineOut80 slide + fade!)
+// OneuixDialog (bottom-anchored, 300ms SineOut80 slide + fade, group_opacity
+// single-layer GPU composite, predictive-back shrink to 0.90!)
 // ---------------------------------------------------------------------------
 
 pub fn oneuix_dialog<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
+    pal: OneuixPalette,
     anim_raw: f32,
+    back_shrink: f32,
     opening: bool,
     title: str,
     message: str,
@@ -339,40 +541,45 @@ pub fn oneuix_dialog<Msg: std.Clone>(
     let raw = ox_clamp01(anim_raw)
     if raw <= 0.002 && !opening { return }
     let eased = ox_ease_sine_out_80(raw)
-    let fade = if opening { ox_clamp01(raw * 2.0) } else { ox_clamp01(raw * 3.0) }
+    let raw_fade = if opening { ox_clamp01(raw * 2.0) } else { ox_clamp01(raw * 3.0) }
+    let fade: f32 = if raw_fade >= 0.995 { 1.0 } else { raw_fade }
     let lift_bottom = 24.0 + (1.0 - eased) * OX_DIALOG_TRANSLATE_DP
+    let bs = ox_ease_predictive_back(ox_clamp01(back_shrink))
+    let back_scale = 1.0 - (1.0 - OX_BACK_MIN_SCALE) * bs
 
     let scrim_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(ui.Color.from_rgb(0x000000u32, 0.56 * fade))
+        bg: .Some(ui.Color.from_rgb(0x000000u32, pal.scrim_alpha * fade))
     })
     let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(ox_surface())
+        group_opacity: fade < 1.0
+        bg: .Some(pal.surface)
         radius: OX_CARD_RADIUS
         corners: .Rounded
         opacity: fade
-        scale: 0.96 + 0.04 * eased
+        scale: (0.96 + 0.04 * eased) * back_scale
         anchor_x: 0.5
         anchor_y: 1.0
         pad: ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 20.0 }
     })
     let title_st = v.style(ui.Style {
         font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
-        color: .Some(ox_on_surface())
+        color: .Some(pal.on_surface)
     })
     let msg_st = v.style(ui.Style {
         font: ui.Font.sized(14.0, ui.FACE_REGULAR)
-        color: .Some(ox_dialog_body())
+        color: .Some(pal.dialog_body)
     })
     let outer_pad = v.style(ui.Style {
         pad: ui.Insets { left: 10.0, top: 16.0, right: 10.0, bottom: lift_bottom }
     })
 
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, on_close.clone())
         v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
         v.on_click(move on_close.clone())
         v.col("anchor", ui.Box { w: .Fill, h: .Fill, style: outer_pad }) { mut v =>
@@ -389,23 +596,25 @@ pub fn oneuix_dialog<Msg: std.Clone>(
 pub fn oneuix_dialog_action<Msg>(
     mut v: ui.View<Msg>,
     key: str,
+    pal: OneuixPalette,
     label: str,
     destructive: bool,
     accent: bool,
     move msg: Msg,
 ) {
     let col = if destructive {
-        ox_destructive()
+        pal.destructive
     } else if accent {
-        ox_primary()
+        pal.primary
     } else {
-        ox_on_surface()
+        pal.on_surface
     }
     let st = v.style(ui.Style {
         radius: 18.0
         corners: .Rounded
         pad: ui.Insets.xy(12.0, 10.0)
         pressed_opacity: .Some(0.65)
+        hover_bg: .Some(pal.ripple.with_alpha(pal.ripple.a * 0.5))
     })
     let txt_st = v.style(ui.Style {
         font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)

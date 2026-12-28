@@ -6,7 +6,28 @@ extern service DsuSys {
     fn data_free() -> u64 = "blood_dsu_data_free"
     fn data_total() -> u64 = "blood_dsu_data_total"
     fn read_file(path: [u8], mut out: [u8]) -> u64 = "blood_dsu_read_file"
+    fn is_dark_mode() -> u32 = "blood_dsu_is_dark_mode"
+    fn set_system_bars(is_dark: u32) = "blood_dsu_set_system_bars"
+    fn haptic(kind: u32) = "blood_dsu_haptic"
+    fn async_submit(op: u32, cmd: [u8]) -> u32 = "blood_dsu_async_submit"
+    fn async_poll(mut op_out: [u32], mut out: [u8]) -> i64 = "blood_dsu_async_poll"
+    fn async_busy() -> u32 = "blood_dsu_async_busy"
 }
+
+// Haptic feedback kinds matching Oneuix Haptics.kt
+pub const HAPTIC_SWITCH_ON: u32 = 0u32
+pub const HAPTIC_SWITCH_OFF: u32 = 1u32
+pub const HAPTIC_TICK: u32 = 2u32
+pub const HAPTIC_CLICK: u32 = 3u32
+
+// Async root worker op codes
+pub const AOP_STATUS: u32 = 1u32
+pub const AOP_TOGGLE_ENABLE: u32 = 2u32
+pub const AOP_TOGGLE_STICKY: u32 = 3u32
+pub const AOP_LIST_DIR: u32 = 4u32
+pub const AOP_FILE_SIZE: u32 = 5u32
+pub const AOP_DISCARD: u32 = 6u32
+pub const AOP_REBOOT_ENABLE: u32 = 7u32
 
 pub struct DsuState {
     pub has_root: bool = false
@@ -37,8 +58,12 @@ pub fn exec_capture(cmd: str) -> str needs { DsuSys } {
     let cbytes = std.bytes.of_str(cmd)
     let n = DsuSys.exec(cbytes.view_of(), mut buf)
     if n == 0u64 { return "" }
-    let slice = buf[0u64..n]
-    std.text.from_utf8_slice(slice) ?? ""
+    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
+}
+
+pub fn submit_async(op: u32, cmd: str) -> bool needs { DsuSys } {
+    let cbytes = std.bytes.of_str(cmd)
+    DsuSys.async_submit(op, cbytes.view_of()) == 1u32
 }
 
 pub fn read_text_file(path: str) -> str needs { DsuSys } {
@@ -81,13 +106,14 @@ pub fn parse_u64_prefix(s: str) -> u64 {
     if seen { val } else { 0u64 }
 }
 
-pub fn fetch_status() -> DsuState needs { DsuSys } {
+pub fn status_cmd() -> str {
+    "su -c 'id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
+}
+
+pub fn parse_status_raw(raw: str, free_bytes: u64) -> DsuState {
     let out = DsuState {}
     out.loaded = true
-    out.data_free_bytes = DsuSys.data_free()
-
-    let script = "su -c 'id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
-    let raw = exec_capture(script)
+    out.data_free_bytes = free_bytes
     if !raw.contains("uid=0") {
         out.has_root = false
         return out
@@ -130,11 +156,13 @@ pub fn fetch_status() -> DsuState needs { DsuSys } {
     out
 }
 
-pub fn list_dir(dir: str) -> Vec<FileEntry> needs { DsuSys } {
-    let items: Vec<FileEntry> = []
+pub fn list_dir_cmd(dir: str) -> str {
     let q = shell_quote(dir)
-    let cmd = "su -c 'ls -1Ap $q 2>/dev/null'"
-    let raw = exec_capture(cmd)
+    "su -c 'ls -1Ap $q 2>/dev/null'"
+}
+
+pub fn parse_dir_raw(raw: str) -> Vec<FileEntry> {
+    let items: Vec<FileEntry> = []
     for line in raw.lines() {
         let t = line.trim()
         if t.is_empty() { continue }
@@ -155,21 +183,23 @@ pub fn list_dir(dir: str) -> Vec<FileEntry> needs { DsuSys } {
     items
 }
 
-pub fn set_enable(enable: bool, sticky: bool) -> bool needs { DsuSys } {
-    let cmd = if !enable {
-        "su -c 'gsi_tool disable 2>&1; echo __RC__=$?'"
+pub fn set_enable_cmd(enable: bool, sticky: bool) -> str {
+    if !enable {
+        "su -c 'gsi_tool disable >/dev/null 2>&1; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
     } else if sticky {
-        "su -c 'gsi_tool enable 2>&1; echo __RC__=$?; printf 0 > /metadata/gsi/dsu/one_shot_boot'"
+        "su -c 'gsi_tool enable >/dev/null 2>&1; printf 0 > /metadata/gsi/dsu/one_shot_boot; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
     } else {
-        "su -c 'gsi_tool enable -s 2>&1; echo __RC__=$?; printf 1 > /metadata/gsi/dsu/one_shot_boot'"
+        "su -c 'gsi_tool enable -s >/dev/null 2>&1; printf 1 > /metadata/gsi/dsu/one_shot_boot; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
     }
-    let raw = exec_capture(cmd)
-    raw.contains("__RC__=0")
 }
 
-pub fn discard_dsu() -> bool needs { DsuSys } {
-    let raw = exec_capture("su -c 'gsi_tool wipe 2>&1; echo __RC__=$?'")
-    raw.contains("__RC__=0")
+pub fn discard_cmd() -> str {
+    "su -c 'gsi_tool wipe >/dev/null 2>&1; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
+}
+
+pub fn file_size_cmd(path: str) -> str {
+    let q = shell_quote(path)
+    "su -c 'stat -c%s $q 2>/dev/null || echo 0'"
 }
 
 pub fn reboot_dsu() needs { DsuSys } {
@@ -177,19 +207,6 @@ pub fn reboot_dsu() needs { DsuSys } {
     let _ = DsuSys.spawn_bg(cb.view_of())
 }
 
-pub fn file_size_bytes(path: str) -> u64 needs { DsuSys } {
-    let q = shell_quote(path)
-    let raw = exec_capture("su -c 'stat -c%s $q 2>/dev/null || echo 0'")
-    parse_u64_prefix(raw)
-}
-
-/// Starts background DSU installation via pure root shell + gsi_tool, writing
-/// structured progress lines to /data/local/tmp/.blood_dsu_prog:
-///   PCT=<0..100>
-///   MSG=<short message>
-///   DONE=<0|1>
-///   ERR=<0|1>
-///   LOG=<line>
 pub fn start_install_bg(path: str, ud_bytes: u64, keep_userdata: bool, sticky: bool) -> bool needs { DsuSys } {
     let qpath = shell_quote(path)
     let prog = "/data/local/tmp/.blood_dsu_prog"
