@@ -15,6 +15,7 @@ Package {
             "blood_android_event",
             "blood_android_snapshot",
             "blood_dsu_*",
+            "JNI_OnLoad",
         ]
         common: Link {
             c_sources: [

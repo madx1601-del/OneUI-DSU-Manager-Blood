@@ -12,6 +12,10 @@ extern service DsuSys {
     fn async_submit(op: u32, cmd: [u8]) -> u32 = "blood_dsu_async_submit"
     fn async_poll(mut op_out: [u32], mut out: [u8]) -> i64 = "blood_dsu_async_poll"
     fn async_busy() -> u32 = "blood_dsu_async_busy"
+    fn open_picker() = "blood_dsu_open_picker"
+    fn poll_picked(mut out: [u8]) -> i64 = "blood_dsu_poll_picked"
+    fn next_run_id() -> u64 = "blood_dsu_next_run_id"
+    fn reset_progress() = "blood_dsu_reset_progress"
 }
 
 // Haptic feedback kinds matching Oneuix Haptics.kt
@@ -20,21 +24,25 @@ pub const HAPTIC_SWITCH_OFF: u32 = 1u32
 pub const HAPTIC_TICK: u32 = 2u32
 pub const HAPTIC_CLICK: u32 = 3u32
 
-// Async root worker op codes
+// Async root worker op codes (ZERO su -c calls on UI thread!)
 pub const AOP_STATUS: u32 = 1u32
 pub const AOP_TOGGLE_ENABLE: u32 = 2u32
 pub const AOP_TOGGLE_STICKY: u32 = 3u32
 pub const AOP_LIST_DIR: u32 = 4u32
-pub const AOP_FILE_SIZE: u32 = 5u32
+pub const AOP_INSPECT_FILE: u32 = 5u32
 pub const AOP_DISCARD: u32 = 6u32
 pub const AOP_REBOOT_ENABLE: u32 = 7u32
+pub const AOP_START_INSTALL: u32 = 8u32
 
 pub struct DsuState {
     pub has_root: bool = false
     pub loaded: bool = false
     pub installed: bool = false
     pub enabled: bool = false
+    pub in_use: bool = false
     pub sticky: bool = false
+    pub has_meta_enc: bool = false
+    pub active_slot: str = ""
     pub userdata_bytes: u64 = 0u64
     pub data_free_bytes: u64 = 0u64
     pub partitions: Vec<str> = []
@@ -45,20 +53,18 @@ pub struct FileEntry {
     pub is_dir: bool
 }
 
+pub struct InspectInfo {
+    pub format: str = ""
+    pub file_size: u64 = 0u64
+    pub os_bytes: u64 = 0u64
+    pub partitions: str = ""
+}
+
 pub fn shell_quote(s: str) -> str {
     let out: str = "'"
     out.push(s.replace("'", "'\"'\"'"))
     out.push("'")
     out
-}
-
-pub fn exec_capture(cmd: str) -> str needs { DsuSys } {
-    let buf: Vec<u8> = []
-    for _ in 0..16384u64 { buf.push(0u8) }
-    let cbytes = std.bytes.of_str(cmd)
-    let n = DsuSys.exec(cbytes.view_of(), mut buf)
-    if n == 0u64 { return "" }
-    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
 }
 
 pub fn submit_async(op: u32, cmd: str) -> bool needs { DsuSys } {
@@ -106,8 +112,14 @@ pub fn parse_u64_prefix(s: str) -> u64 {
     if seen { val } else { 0u64 }
 }
 
+// Helper snippet locating bundled pure-C libblood_flash.so inside app's nativeLibraryDir
+fn find_flash_bin_sh() -> str {
+    "BIN=$$(dirname $$(pm path com.oneui.dsumanager.blood 2>/dev/null | head -n1 | cut -d: -f2))/lib/arm64/libblood_flash.so"
+}
+
 pub fn status_cmd() -> str {
-    "su -c 'id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
+    let find = find_flash_bin_sh()
+    "su -c 'id; $find; echo __SEP_NATIVE__; [ -x \"$$BIN\" ] && \"$$BIN\" status 2>/dev/null; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_META__; [ -d /metadata/vold/metadata_encryption/dsu/dsu ] && echo META_ENC=1 || echo META_ENC=0; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
 }
 
 pub fn parse_status_raw(raw: str, free_bytes: u64) -> DsuState {
@@ -124,14 +136,28 @@ pub fn parse_status_raw(raw: str, free_bytes: u64) -> DsuState {
     let one_shot = true
     for line in raw.lines() {
         let t = line.trim()
+        if t == "__SEP_NATIVE__" { section = 4u64; continue }
         if t == "__SEP_STATUS__" { section = 1u64; continue }
+        if t == "__SEP_META__" { section = 5u64; continue }
         if t == "__SEP_ONESHOT__" { section = 2u64; continue }
         if t == "__SEP_UD__" { section = 3u64; continue }
 
-        if section == 1u64 {
+        if section == 4u64 {
+            if t == "installed=true" { out.installed = true }
+            else if t == "enabled=true" { out.enabled = true }
+            else if t == "in_use=true" { out.in_use = true }
+            else if t == "has_meta_enc=true" { out.has_meta_enc = true }
+            else if t == "one_shot=false" { one_shot = false }
+            else if t.starts_with("active_slot=") { out.active_slot = t[12u64..t.len()].clone() }
+            else if t.starts_with("userdata_bytes=") {
+                let sz = parse_u64_prefix(t[15u64..t.len()])
+                if sz > 0u64 { out.userdata_bytes = sz }
+            }
+        } else if section == 1u64 {
             if t == "installed" { out.installed = true }
             else if t == "enabled" { out.enabled = true }
             else if t == "disabled" { out.enabled = false }
+            else if t == "in use" || t == "running" { out.in_use = true }
             else if t.starts_with("installed:") {
                 let rest = t[10u64..t.len()].clone()
                 let trimmed = rest.trim()
@@ -144,12 +170,14 @@ pub fn parse_status_raw(raw: str, free_bytes: u64) -> DsuState {
                     out.partitions.push(clean)
                 }
             }
+        } else if section == 5u64 {
+            if t == "META_ENC=1" { out.has_meta_enc = true }
         } else if section == 2u64 {
             if t == "0" { one_shot = false }
             else if t == "1" { one_shot = true }
         } else if section == 3u64 {
             let sz = parse_u64_prefix(t)
-            if sz > 0u64 { out.userdata_bytes = sz }
+            if sz > 0u64 && out.userdata_bytes == 0u64 { out.userdata_bytes = sz }
         }
     }
     out.sticky = out.enabled && !one_shot
@@ -161,45 +189,66 @@ pub fn list_dir_cmd(dir: str) -> str {
     "su -c 'ls -1Ap $q 2>/dev/null'"
 }
 
+/// Uncapped folders-first listing of directories + .img/.gz/.zip archives
 pub fn parse_dir_raw(raw: str) -> Vec<FileEntry> {
-    let items: Vec<FileEntry> = []
+    let dirs: Vec<FileEntry> = []
+    let files: Vec<FileEntry> = []
     for line in raw.lines() {
         let t = line.trim()
         if t.is_empty() { continue }
         if t.ends_with("/") {
             let name = t[0u64..(t.len() - 1u64)].clone()
             if !name.is_empty() && !name.starts_with(".") {
-                items.push(FileEntry { name, is_dir: true })
+                dirs.push(FileEntry { name, is_dir: true })
             }
         } else {
             let is_img = t.ends_with(".img") || t.ends_with(".IMG")
                 || t.ends_with(".gz") || t.ends_with(".GZ")
                 || t.ends_with(".zip") || t.ends_with(".ZIP")
             if is_img {
-                items.push(FileEntry { name: t, is_dir: false })
+                files.push(FileEntry { name: t, is_dir: false })
             }
         }
     }
-    items
+    for i in 0..files.len() {
+        let e = files[i]
+        dirs.push(FileEntry { name: e.name.clone(), is_dir: e.is_dir })
+    }
+    dirs
+}
+
+pub fn inspect_file_cmd(path: str) -> str {
+    let q = shell_quote(path)
+    let find = find_flash_bin_sh()
+    "su -c '$find; if [ -x \"$$BIN\" ]; then \"$$BIN\" inspect $q 2>&1; else echo file_size=$$(stat -c%s $q 2>/dev/null || echo 0); fi'"
+}
+
+pub fn parse_inspect_raw(raw: str) -> InspectInfo {
+    let info = InspectInfo {}
+    for line in raw.lines() {
+        let t = line.trim()
+        if t.starts_with("format=") { info.format = t[7u64..t.len()].clone() }
+        else if t.starts_with("file_size=") { info.file_size = parse_u64_prefix(t[10u64..t.len()]) }
+        else if t.starts_with("os_bytes=") { info.os_bytes = parse_u64_prefix(t[9u64..t.len()]) }
+        else if t.starts_with("partitions=") { info.partitions = t[11u64..t.len()].clone() }
+    }
+    info
 }
 
 pub fn set_enable_cmd(enable: bool, sticky: bool) -> str {
+    let find = find_flash_bin_sh()
     if !enable {
-        "su -c 'gsi_tool disable >/dev/null 2>&1; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
+        "su -c 'gsi_tool disable >/dev/null 2>&1; id; $find; echo __SEP_NATIVE__; [ -x \"$$BIN\" ] && \"$$BIN\" status 2>/dev/null; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_META__; [ -d /metadata/vold/metadata_encryption/dsu/dsu ] && echo META_ENC=1 || echo META_ENC=0; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
     } else if sticky {
-        "su -c 'gsi_tool enable >/dev/null 2>&1; printf 0 > /metadata/gsi/dsu/one_shot_boot; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
+        "su -c 'gsi_tool enable >/dev/null 2>&1; printf 0 > /metadata/gsi/dsu/one_shot_boot; id; $find; echo __SEP_NATIVE__; [ -x \"$$BIN\" ] && \"$$BIN\" status 2>/dev/null; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_META__; [ -d /metadata/vold/metadata_encryption/dsu/dsu ] && echo META_ENC=1 || echo META_ENC=0; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
     } else {
-        "su -c 'gsi_tool enable -s >/dev/null 2>&1; printf 1 > /metadata/gsi/dsu/one_shot_boot; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
+        "su -c 'gsi_tool enable -s >/dev/null 2>&1; printf 1 > /metadata/gsi/dsu/one_shot_boot; id; $find; echo __SEP_NATIVE__; [ -x \"$$BIN\" ] && \"$$BIN\" status 2>/dev/null; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_META__; [ -d /metadata/vold/metadata_encryption/dsu/dsu ] && echo META_ENC=1 || echo META_ENC=0; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
     }
 }
 
 pub fn discard_cmd() -> str {
-    "su -c 'gsi_tool wipe >/dev/null 2>&1; id; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
-}
-
-pub fn file_size_cmd(path: str) -> str {
-    let q = shell_quote(path)
-    "su -c 'stat -c%s $q 2>/dev/null || echo 0'"
+    let find = find_flash_bin_sh()
+    "su -c 'rm -f /data/local/tmp/.blood_dsu_prog /data/local/tmp/.blood_dsu_prog.tmp /data/local/tmp/.blood_dsu_log; rm -rf /data/gsi/.blood_keep_ud /metadata/vold/metadata_encryption/.blood_keep_enc; gsi_tool wipe >/dev/null 2>&1; id; $find; echo __SEP_NATIVE__; [ -x \"$$BIN\" ] && \"$$BIN\" status 2>/dev/null; echo __SEP_STATUS__; gsi_tool status 2>&1; echo __SEP_META__; [ -d /metadata/vold/metadata_encryption/dsu/dsu ] && echo META_ENC=1 || echo META_ENC=0; echo __SEP_ONESHOT__; cat /metadata/gsi/dsu/one_shot_boot 2>/dev/null; echo; echo __SEP_UD__; stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000 2>/dev/null || echo 0'"
 }
 
 pub fn reboot_dsu() needs { DsuSys } {
@@ -207,82 +256,13 @@ pub fn reboot_dsu() needs { DsuSys } {
     let _ = DsuSys.spawn_bg(cb.view_of())
 }
 
-pub fn start_install_bg(path: str, ud_bytes: u64, keep_userdata: bool, sticky: bool) -> bool needs { DsuSys } {
+/// Async-submitted launcher for pure-C native libblood_flash.so (supports .img,
+/// streaming .img.gz, multi-partition ZIP64 DSU .zip, A/B OTA payload.bin .zip,
+/// sparse SEEK_DATA Keep-userdata, atomic rollback, and RUN=<run_id> nonce!).
+pub fn start_install_cmd(path: str, ud_bytes: u64, keep_userdata: bool, sticky: bool, run_id: u64) -> str {
     let qpath = shell_quote(path)
-    let prog = "/data/local/tmp/.blood_dsu_prog"
-    let logf = "/data/local/tmp/.blood_dsu_log"
-    let scriptf = "/data/local/tmp/.blood_dsu_run.sh"
-    let flag_enable = if sticky { "gsi_tool enable" } else { "gsi_tool enable -s" }
-    let oneshot_val = if sticky { "0" } else { "1" }
-    let keep_val = if keep_userdata { "1" } else { "0" }
-
-    let sh: str = "#!/system/bin/sh\n"
-    sh.push("PROG=\"$prog\"\n")
-    sh.push("LOGF=\"$logf\"\n")
-    sh.push("SRC=$qpath\n")
-    sh.push("UD=$ud_bytes\n")
-    sh.push("KEEP=$keep_val\n")
-    sh.push("report() { printf \"PCT=%s\\nMSG=%s\\nDONE=%s\\nERR=%s\\n\" \"$$1\" \"$$2\" \"$$3\" \"$$4\" > \"$$PROG\"; }\n")
-    sh.push("log() { echo \"$$1\" >> \"$$LOGF\"; }\n")
-    sh.push(": > \"$$LOGF\"\n")
-    sh.push("report 5 \"Starting install...\" 0 0\n")
-    sh.push("log \"Source: $$SRC\"\n")
-    sh.push("TMP_IMG=/data/local/tmp/.blood_dsu_sys.img\n")
-    sh.push("BAK_UD=/data/gsi/.blood_keep_ud\n")
-    sh.push("BAK_ENC=/metadata/vold/metadata_encryption/.blood_keep_enc\n")
-    sh.push("if [ \"$$KEEP\" = \"1\" ] && [ -f /data/gsi/dsu/dsu/userdata_gsi.img.0000 ]; then\n")
-    sh.push("  UD=$$(stat -c%s /data/gsi/dsu/dsu/userdata_gsi.img.0000)\n")
-    sh.push("  rm -rf \"$$BAK_UD\" \"$$BAK_ENC\"\n")
-    sh.push("  mv /data/gsi/dsu/dsu/userdata_gsi.img.0000 \"$$BAK_UD\" && log \"Backed up userdata ($$UD bytes)\"\n")
-    sh.push("  [ -d /metadata/vold/metadata_encryption/dsu/dsu ] && mv /metadata/vold/metadata_encryption/dsu/dsu \"$$BAK_ENC\"\n")
-    sh.push("fi\n")
-    sh.push("case \"$$SRC\" in\n")
-    sh.push("  *.gz|*.GZ)\n")
-    sh.push("    report 15 \"Decompressing .gz image...\" 0 0\n")
-    sh.push("    log \"Decompressing gzip image...\"\n")
-    sh.push("    rm -f \"$$TMP_IMG\"\n")
-    sh.push("    zcat \"$$SRC\" > \"$$TMP_IMG\" 2>>\"$$LOGF\" || { report 0 \"Decompress failed\" 1 1; rm -f \"$$TMP_IMG\"; exit 1; }\n")
-    sh.push("    IMG=\"$$TMP_IMG\"\n")
-    sh.push("    ;;\n")
-    sh.push("  *.img|*.IMG)\n")
-    sh.push("    IMG=\"$$SRC\"\n")
-    sh.push("    ;;\n")
-    sh.push("  *.zip|*.ZIP)\n")
-    sh.push("    report 10 \"Use Kotlin/Java build or single .img/.gz for zip\" 1 1\n")
-    sh.push("    log \"Note: .zip/payload.bin native Blood extractor coming next\"\n")
-    sh.push("    exit 1\n")
-    sh.push("    ;;\n")
-    sh.push("  *)\n")
-    sh.push("    report 0 \"Unsupported file type\" 1 1\n")
-    sh.push("    exit 1\n")
-    sh.push("    ;;\n")
-    sh.push("esac\n")
-    sh.push("SZ=$$(stat -c%s \"$$IMG\")\n")
-    sh.push("log \"Image size: $$SZ bytes, Userdata: $$UD bytes\"\n")
-    sh.push("report 45 \"Flashing system via gsi_tool...\" 0 0\n")
-    sh.push("gsi_tool wipe >>\"$$LOGF\" 2>&1 || true\n")
-    sh.push("gsi_tool install --gsi-size \"$$SZ\" --userdata-size \"$$UD\" --no-reboot < \"$$IMG\" >>\"$$LOGF\" 2>&1 || { report 0 \"gsi_tool install failed\" 1 1; rm -f \"$$TMP_IMG\"; exit 1; }\n")
-    sh.push("rm -f \"$$TMP_IMG\"\n")
-    sh.push("if [ \"$$KEEP\" = \"1\" ] && [ -f \"$$BAK_UD\" ]; then\n")
-    sh.push("  report 85 \"Restoring userdata...\" 0 0\n")
-    sh.push("  log \"Restoring userdata in-place...\"\n")
-    sh.push("  dd if=\"$$BAK_UD\" of=/data/gsi/dsu/dsu/userdata_gsi.img.0000 bs=1048576 conv=notrunc >>\"$$LOGF\" 2>&1\n")
-    sh.push("  rm -f \"$$BAK_UD\"\n")
-    sh.push("  if [ -d \"$$BAK_ENC\" ]; then\n")
-    sh.push("    rm -rf /metadata/vold/metadata_encryption/dsu/dsu\n")
-    sh.push("    mkdir -p /metadata/vold/metadata_encryption/dsu\n")
-    sh.push("    mv \"$$BAK_ENC\" /metadata/vold/metadata_encryption/dsu/dsu\n")
-    sh.push("    restorecon -RF /metadata/vold/metadata_encryption/dsu/dsu 2>/dev/null || true\n")
-    sh.push("  fi\n")
-    sh.push("fi\n")
-    sh.push("$flag_enable >>\"$$LOGF\" 2>&1 || true\n")
-    sh.push("printf $oneshot_val > /metadata/gsi/dsu/one_shot_boot\n")
-    sh.push("log \"INSTALL COMPLETE!\"\n")
-    sh.push("report 100 \"Installation complete! Ready to reboot.\" 1 0\n")
-
-    let write_cmd = "su -c 'cat <<\"EOF_BLOOD\" > $scriptf\n${sh}EOF_BLOOD\nchmod 755 $scriptf'"
-    let _ = exec_capture(write_cmd)
-    let launch_cmd = "su -c 'sh $scriptf'"
-    let lb = std.bytes.of_str(launch_cmd)
-    DsuSys.spawn_bg(lb.view_of()) == 1u32
+    let keep_v = if keep_userdata { "1" } else { "0" }
+    let sticky_v = if sticky { "1" } else { "0" }
+    let find = find_flash_bin_sh()
+    "su -c 'rm -f /data/local/tmp/.blood_dsu_prog /data/local/tmp/.blood_dsu_prog.tmp /data/local/tmp/.blood_dsu_log; $find; if [ ! -x \"$$BIN\" ]; then printf \"RUN=$run_id\\nPCT=0\\nMSG=libblood_flash.so not found\\nDONE=1\\nERR=1\\n\" > /data/local/tmp/.blood_dsu_prog; echo ERR; exit 1; fi; nohup \"$$BIN\" install $qpath $ud_bytes $keep_v $sticky_v $run_id >/dev/null 2>&1 & echo OK_STARTED'"
 }

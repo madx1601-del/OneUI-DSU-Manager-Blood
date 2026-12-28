@@ -28,6 +28,118 @@ static ANativeActivity *g_activity = NULL;
 static _Atomic int g_is_dark_mode = 1;
 static _Atomic uint32_t g_theme_gen = 1u;
 
+// System ACTION_OPEN_DOCUMENT picker result buffer (populated from PickerActivity.java via JNI)
+static pthread_mutex_t g_pick_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_picked_path[2048];
+static bool g_picked_ready = false;
+
+static _Atomic uint64_t g_run_seq = 1uLL;
+
+static void JNICALL jni_nativeOnFilePicked(JNIEnv *env, jclass cls, jstring jpath) {
+    (void)cls;
+    pthread_mutex_lock(&g_pick_mu);
+    g_picked_path[0] = '\0';
+    if (jpath != NULL) {
+        const char *utf = (*env)->GetStringUTFChars(env, jpath, NULL);
+        if (utf != NULL) {
+            snprintf(g_picked_path, sizeof(g_picked_path), "%s", utf);
+            (*env)->ReleaseStringUTFChars(env, jpath, utf);
+        }
+    }
+    g_picked_ready = true;
+    pthread_mutex_unlock(&g_pick_mu);
+}
+
+static const JNINativeMethod g_picker_methods[] = {
+    { "nativeOnFilePicked", "(Ljava/lang/String;)V", (void *)jni_nativeOnFilePicked },
+};
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK || env == NULL) {
+        return JNI_VERSION_1_6;
+    }
+    jclass cls = (*env)->FindClass(env, "com/oneui/dsumanager/blood/PickerActivity");
+    if (cls != NULL) {
+        (void)(*env)->RegisterNatives(env, cls, g_picker_methods, 1);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return JNI_VERSION_1_6;
+}
+
+void blood_dsu_open_picker(void) {
+    pthread_mutex_lock(&g_pick_mu);
+    g_picked_ready = false;
+    g_picked_path[0] = '\0';
+    pthread_mutex_unlock(&g_pick_mu);
+
+    pthread_mutex_lock(&g_act_mu);
+    ANativeActivity *act = g_activity;
+    if (act == NULL || act->clazz == NULL) {
+        pthread_mutex_unlock(&g_act_mu);
+        return;
+    }
+    bool attached = false;
+    JNIEnv *env = NULL;
+    if (act->env != NULL) env = act->env;
+    else if (act->vm != NULL) {
+        void *raw = NULL;
+        jint rc = (*act->vm)->GetEnv(act->vm, &raw, JNI_VERSION_1_6);
+        if (rc == JNI_OK) env = (JNIEnv *)raw;
+        else if (rc == JNI_EDETACHED && (*act->vm)->AttachCurrentThread(act->vm, &env, NULL) == JNI_OK) {
+            attached = true;
+        }
+    }
+    if (env != NULL) {
+        jclass cls = (*env)->GetObjectClass(env, act->clazz);
+        if (cls != NULL) {
+            jmethodID m = (*env)->GetStaticMethodID(env, cls, "openSystemPicker", "()V");
+            if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            if (m != NULL) {
+                (*env)->CallStaticVoidMethod(env, cls, m);
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            }
+            (*env)->DeleteLocalRef(env, cls);
+        }
+        if (attached && act->vm != NULL) {
+            (*act->vm)->DetachCurrentThread(act->vm);
+        }
+    }
+    pthread_mutex_unlock(&g_act_mu);
+}
+
+// Returns -1 if no result ready, 0 if cancelled, >0 byte length of picked path written to out
+int64_t blood_dsu_poll_picked(uint8_t *out, size_t cap) {
+    if (out == NULL || cap == 0) return -1;
+    pthread_mutex_lock(&g_pick_mu);
+    if (!g_picked_ready) {
+        pthread_mutex_unlock(&g_pick_mu);
+        return -1;
+    }
+    g_picked_ready = false;
+    size_t len = strlen(g_picked_path);
+    if (len + 1 > cap) len = cap - 1;
+    if (len > 0) memcpy(out, g_picked_path, len);
+    out[len] = '\0';
+    g_picked_path[0] = '\0';
+    pthread_mutex_unlock(&g_pick_mu);
+    return (int64_t)len;
+}
+
+uint64_t blood_dsu_next_run_id(void) {
+    uint64_t seq = atomic_fetch_add(&g_run_seq, 1uLL);
+    uint64_t ms = (uint64_t)time(NULL) * 1000uLL;
+    return ms + (seq % 1000uLL);
+}
+
+void blood_dsu_reset_progress(void) {
+    (void)unlink("/data/local/tmp/.blood_dsu_prog");
+    (void)unlink("/data/local/tmp/.blood_dsu_prog.tmp");
+    (void)unlink("/data/local/tmp/.blood_dsu_log");
+}
+
 static int read_night_mode(AConfiguration *config) {
     if (config == NULL) return 1;
     int32_t night = AConfiguration_getUiModeNight(config);

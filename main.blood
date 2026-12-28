@@ -32,9 +32,6 @@ enum Msg {
     DragEn(ui.DragKind, f32),
     DragSk(ui.DragKind, f32),
     OpenPicker,
-    ClosePicker,
-    BrowseUp,
-    PickEntry(u64),
     ToggleStorageMenu,
     CloseStorageMenu,
     SelectStorage(u64),
@@ -60,6 +57,9 @@ struct AppState {
     // Async non-blocking root worker tracking
     async_pending_op: u32 = 0u32
     refreshing_tile: u64 = 99u64
+    // Optimistic toggle tracking (instant 0ms switch feedback!)
+    opt_enable_active: bool = false
+    opt_sticky_active: bool = false
     // Scroll / collapsing header state
     scroll_y: f32 = 0.0
     ud_row_rect: ui.Rect = ui.Rect.zero()
@@ -67,17 +67,23 @@ struct AppState {
     // App data
     selected_path: str = ""
     selected_size: u64 = 0u64
+    selected_info: InspectInfo = InspectInfo {}
     storage_idx: u64 = 1u64
     install_sticky: bool = false
+    // Wall-clock OneuixPopupMenu state (never stalls at 5-10% opacity!)
     storage_open: bool = false
-    picker_open: bool = false
-    picker_dir: str = "/sdcard"
-    picker_entries: Vec<FileEntry> = []
+    popup_visible: bool = false
+    popup_start_ns: u64 = 0u64
+    popup_alpha: f32 = 0.0
+    popup_scale: f32 = 0.8
+    // Bottom-anchored dialogs
     show_discard: bool = false
     show_reboot: bool = false
     show_partitions: bool = false
     show_update: bool = false
+    // Install progress with unique RUN=<id> nonce
     installing: bool = false
+    install_run_id: u64 = 0u64
     show_progress: bool = false
     progress_pct: u64 = 0u64
     progress_shown: f32 = 0.0
@@ -94,15 +100,13 @@ struct AppState {
     sw_sk_dragging: bool = false
     sw_en_drag_val: f32 = 0.0
     sw_sk_drag_val: f32 = 0.0
-    popup_anim: f32 = 0.0
-    dlg_picker_anim: f32 = 0.0
     dlg_parts_anim: f32 = 0.0
     dlg_update_anim: f32 = 0.0
     dlg_discard_anim: f32 = 0.0
     dlg_reboot_anim: f32 = 0.0
     back_shrink_anim: f32 = 0.0
     spinner_ms: f32 = 0.0
-    // Button/tile recoil state (0..1, 100ms linear press / 350ms elastic release)
+    // Button/tile recoil state
     recoil_0: f32 = 0.0
     recoil_1: f32 = 0.0
     recoil_2: f32 = 0.0
@@ -121,6 +125,7 @@ struct Holder {
     app: AppState
     dirty: bool = false
     last_scroll_y: f32 = 0.0
+    last_now_ns: u64 = 0u64
 }
 
 fn scroll_node_id() -> ui.Id {
@@ -172,20 +177,6 @@ fn basename(path: str) -> str {
     }
 }
 
-fn parent_dir(path: str) -> str {
-    if path == "/" || path == "/sdcard" { return "/sdcard" }
-    let idx: u64 = 0u64
-    let found = false
-    for i in 0..path.len() {
-        if path.byte(i) == 47u8 {
-            idx = i
-            found = true
-        }
-    }
-    if !found || idx == 0u64 { return "/sdcard" }
-    path[0u64..idx].clone()
-}
-
 fn draw_status_tile(
     mut v: ui.View<Msg>,
     key: str,
@@ -228,13 +219,12 @@ fn draw_status_tile(
 }
 
 fn has_any_overlay(s: AppState) -> bool {
-    s.storage_open || s.picker_open || s.show_partitions || s.show_update || s.show_discard || s.show_reboot
+    s.storage_open || s.show_partitions || s.show_update || s.show_discard || s.show_reboot
 }
 
 fn draw(s: AppState, mut v: ui.View<Msg>) {
     let pal = oneuix_palette(s.is_dark)
     let vp = v.vp()
-    // Exact OneuixScaffold expanded header height = 39% of portrait window, clamped [220, 420] dp
     let raw_hdr = vp.h * 0.39 - 32.0
     let expanded_h = if raw_hdr < 220.0 {
         220.0
@@ -244,7 +234,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
         raw_hdr
     }
 
-    // Exact OneuixTopAppBar collapse fraction & alpha curves (from OneuixTopAppBar.kt)
     let range = std.num.max<f32>(1.0, expanded_h - OX_HEADER_COLLAPSED_H)
     let collapse = ox_clamp01(s.scroll_y / range)
     let expanded_alpha = ox_clamp01(1.0 - collapse * 1.6)
@@ -302,6 +291,8 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
         "Checking dynamic_system..."
     } else if !s.dsu.has_root {
         "Root access required"
+    } else if s.dsu.in_use {
+        "Running in DSU"
     } else if s.dsu.installed && s.dsu.enabled && s.dsu.sticky {
         "Ready • Sticky mode"
     } else if s.dsu.installed && s.dsu.enabled {
@@ -322,9 +313,30 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
     }
 
     let has_file = !s.selected_path.is_empty()
+    let fmt_tag = if s.selected_info.format == "ota_payload" {
+        "OTA payload.bin"
+    } else if s.selected_info.format == "dsu_zip" {
+        "DSU .zip"
+    } else if s.selected_info.format == "gz" {
+        ".img.gz"
+    } else if s.selected_info.format == "img" {
+        "Raw .img"
+    } else {
+        ""
+    }
     let file_summary = if has_file {
         let name = basename(s.selected_path)
-        if s.selected_size > 0u64 { "${name} • ${format_gib(s.selected_size)}" } else { name }
+        let sz = if s.selected_size > 0u64 { format_gib(s.selected_size) } else { "" }
+        let base = if !sz.is_empty() { "${name} • ${sz}" } else { name }
+        if !fmt_tag.is_empty() {
+            if !s.selected_info.partitions.is_empty() {
+                "${base}\n${fmt_tag} • ${s.selected_info.partitions}"
+            } else {
+                "${base}\n${fmt_tag}"
+            }
+        } else {
+            base
+        }
     } else if s.dsu.installed {
         "DSU installed — tap row to select an update"
     } else {
@@ -337,7 +349,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
     let sk_anim_shown = if s.sw_sk_dragging { s.sw_sk_drag_val } else { s.sw_sk_anim }
 
     v.stack("root_stack", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
-        // Main scrollable content with native OneUI Overscroll.Stretch!
         let scroll_st = v.style(ui.Style {
             overscroll: .Stretch
             scroll_fade_top: 24u8
@@ -347,7 +358,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                 pad: ui.Insets { left: OX_PAGE_PAD, top: 28.0, right: OX_PAGE_PAD, bottom: 48.0 }
             })
             v.col("content", ui.Box { w: .Fill, gap: 12.0, style: inner }) { mut v =>
-                // OneuixScaffold large centered header (fades & scales cleanly as user scrolls)
                 v.col("header_area", ui.Box { w: .Fill, h: .Fixed { pt: expanded_h }, align: .Center }) { mut v =>
                     v.space()
                     v.text("ht", "DSU Manager", h_title)
@@ -356,7 +366,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     v.space()
                 }
 
-                // Oneuix SwitchBarPreference (exact 28dp radius, 72dp min height)
+                // SwitchBarPreference (0ms optimistic toggle!)
                 v.row("swbar", ui.Box { w: .Fill, h: .Fixed { pt: OX_SWBAR_MIN_H }, align: .Center, style: swbar_st }) { mut v =>
                     v.on_click(.ToggleEnable)
                     v.col("swtxt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
@@ -382,7 +392,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     }
                 }
 
-                // System Status: 2 rows, 2 individual OneuixCard tiles per row (with real recoil & async 4-dot spinner!)
+                // System Status (2x2 individual OneuixCard tiles)
                 v.col("status_sec", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
                     oneuix_header(mut v, "slbl", pal, "System Status")
                     v.spacer("shg", .Fixed { pt: 0.0 }, .Fixed { pt: 4.0 })
@@ -406,7 +416,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     oneuix_header(mut v, "ilbl", pal, "Install Image")
                     v.spacer("ihg", .Fixed { pt: 0.0 }, .Fixed { pt: 4.0 })
                     v.col("icard", ui.Box { w: .Fill, style: card_st }) { mut v =>
-                        // Source Image row: dynamic Select <-> OneuixDestructiveButton Discard
                         let src_pad = v.style(ui.Style { pad: ui.Insets.xy(OX_ROW_PAD_X, OX_ROW_PAD_Y) })
                         v.row("src_row", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: src_pad }) { mut v =>
                             v.col("src_txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
@@ -415,15 +424,14 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                                 v.text("srcs", file_summary, row_sub)
                             }
                             if s.dsu.installed {
-                                oneuix_destructive_button(mut v, "btn_discard", pal, "Discard", false, s.installing, s.recoil_1, .OpenDiscardDialog)
+                                oneuix_destructive_button(mut v, "btn_discard", pal, "Discard", false, s.installing || s.dsu.in_use, s.recoil_1, .OpenDiscardDialog)
                             } else {
-                                oneuix_button(mut v, "btn_select", pal, "Select", false, s.installing, s.recoil_0, .OpenPicker)
+                                oneuix_button(mut v, "btn_select", pal, "Select", false, s.installing || s.dsu.in_use, s.recoil_0, .OpenPicker)
                             }
                         }
 
                         oneuix_divider(mut v, "d1", pal)
 
-                        // Userdata Size SpinnerPreference row: FULL-WIDTH interactive row with recoil!
                         let ud_r = ox_ease_elastic50(ox_clamp01(s.recoil_7))
                         let ud_bg = ox_blend_press(pal.surface, pal, ud_r * 0.7)
                         let ud_pad = v.style(ui.Style {
@@ -444,7 +452,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
 
                         oneuix_divider(mut v, "d2", pal)
 
-                        // Sticky mode SwitchPreference row
                         let sk_pad = v.style(ui.Style { pad: ui.Insets { left: OX_ROW_PAD_X, top: 10.0, right: 8.0, bottom: 10.0 } })
                         v.row("sticky_row", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: sk_pad }) { mut v =>
                             v.on_click(.ToggleSticky)
@@ -466,11 +473,10 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                             }
                         }
 
-                        // Primary dynamic OneuixButton (Reboot to DSU <-> Install DSU)
                         let btn_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 16.0 } })
                         v.row("btn_wrap", ui.Box { w: .Fill, style: btn_pad }) { mut v =>
                             let main_lbl = if show_reboot { "Reboot to DSU" } else { "Install DSU" }
-                            oneuix_button(mut v, "btn_main", pal, main_lbl, true, s.installing, s.recoil_2, .ClickMainButton)
+                            oneuix_button(mut v, "btn_main", pal, main_lbl, true, s.installing || s.dsu.in_use, s.recoil_2, .ClickMainButton)
                         }
                     }
                 }
@@ -511,17 +517,16 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     }
                 }
 
-                // Oneuix FooterPreference
                 let f_pad = v.style(ui.Style {
                     pad: ui.Insets { left: OX_ROW_PAD_X, top: 14.0, right: OX_ROW_PAD_X, bottom: 8.0 }
                 })
                 v.row("footer_row", ui.Box { w: .Fill, style: f_pad }) { mut v =>
-                    v.text("footer", "Uses dynamic_system directly via root helper. Tap any status tile to refresh.", footer_st)
+                    v.text("footer", "Uses native dynamic_system Binder engine & Android system picker. Tap any status tile to refresh.", footer_st)
                 }
             }
         }
 
-        // Pinned collapsing OneuixTopAppBar (fades in smoothly as scroll passes 40% of range!)
+        // Pinned collapsing OneuixTopAppBar
         if collapsed_alpha > 0.01 {
             let bar_st = v.style(ui.Style {
                 overlay: true
@@ -543,49 +548,45 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        // Anchored Floating OneuixPopupMenu (350ms Elastic50 scale 0.8->1.0 + group_opacity + Back dismiss!)
-        if s.popup_anim > 0.002 || s.storage_open {
-            let praw = ox_clamp01(s.popup_anim)
-            let pease = if s.storage_open { ox_ease_elastic50(praw) } else { ox_ease_sine_in_out_33(praw) }
-            let bs = ox_ease_predictive_back(ox_clamp01(s.back_shrink_anim))
-            let pscale = (OX_POPUP_INITIAL_SCALE + (1.0 - OX_POPUP_INITIAL_SCALE) * pease) * (1.0 - (1.0 - OX_BACK_MIN_SCALE) * bs)
-
-            // Position directly from live measured ud_row_rect (clamped safely within viewport)
-            let menu_w: f32 = 280.0
-            let est_menu_h: f32 = 268.0
+        // EXACT OneuixPopupMenu (verbatim from PopupMenu.kt!):
+        // - TopEnd anchor, 26dp radius, 100% opaque #3A3A3D / #FCFCFF + subtle crisp border (NO shadow_blur bleed!)
+        // - Wall-clock animated (never stalls at 5-10% opacity on Back!)
+        // - Rows: min 44dp, pad h=24dp v=11.5dp, 16sp title + 13sp summary
+        // - Dividers: h=12dp, v=7.25dp, 0.5dp thick
+        if s.popup_visible && s.popup_alpha > 0.01 {
+            let menu_w: f32 = 248.0
+            let est_menu_h: f32 = 280.0
             let anchor_right: f32 = if s.ud_row_valid {
-                std.num.max<f32>(12.0, vp.w - (s.ud_row_rect.x + s.ud_row_rect.w))
+                std.num.max<f32>(16.0, vp.w - (s.ud_row_rect.x + s.ud_row_rect.w) + 6.0)
             } else {
-                20.0
+                18.0
             }
             let raw_top: f32 = if s.ud_row_valid {
-                s.ud_row_rect.y + s.ud_row_rect.h - 4.0
+                s.ud_row_rect.y + 4.0
             } else {
-                vp.h * 0.52
+                vp.h * 0.48
             }
             let max_top = std.num.max<f32>(40.0, vp.h - est_menu_h - 32.0)
             let anchor_top = if raw_top < 40.0 { 40.0 } else if raw_top > max_top { max_top } else { raw_top }
 
+            let border_col = if s.is_dark { ui.Color.from_rgb(0x4F4F52u32, 1.0) } else { ui.Color.from_rgb(0xE0E0E3u32, 1.0) }
             let pop_scrim = v.style(ui.Style {
                 overlay: true
                 blocks_input: true
                 bg: .Some(ui.Color.clear())
             })
-            let pop_opacity: f32 = if praw >= 0.995 { 1.0 } else { praw }
             let pop_card = v.style(ui.Style {
                 overlay: true
                 blocks_input: true
-                group_opacity: pop_opacity < 1.0
                 bg: .Some(pal.popup_bg)
+                border_w: 0.75
+                border: .Some(border_col)
                 radius: OX_CARD_RADIUS
                 corners: .Rounded
-                opacity: pop_opacity
-                scale: pscale
+                opacity: s.popup_alpha
+                scale: s.popup_scale
                 anchor_x: 1.0
                 anchor_y: 0.0
-                shadow_blur: 18.0
-                shadow_dy: 6.0
-                shadow_alpha: pal.shadow_alpha * pop_opacity
                 pad: ui.Insets.xy(0.0, 6.0)
             })
             let pop_pos = v.style(ui.Style {
@@ -603,7 +604,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                                 let is_sel = i == s.storage_idx
                                 let tc = if is_sel { pal.primary } else { pal.on_surface }
                                 let item_pad = v.style(ui.Style {
-                                    pad: ui.Insets.xy(24.0, 12.0)
+                                    pad: ui.Insets.xy(24.0, 11.5)
                                     hover_bg: .Some(pal.ripple.with_alpha(pal.ripple.a * 0.4))
                                 })
                                 v.col("pm_${i}", ui.Box { w: .Fill, gap: 2.0, style: item_pad }) { mut v =>
@@ -615,8 +616,8 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                                     v.text("ps", STORAGE_DESCS[i], row_sub)
                                 }
                                 if i < 3u64 {
-                                    let div_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
-                                    v.row("pd_${i}", ui.Box { w: .Fill, h: .Fixed { pt: 0.5 }, style: div_pad }) { mut v =>
+                                    let div_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 7.25, right: 12.0, bottom: 7.25 } })
+                                    v.row("pd_${i}", ui.Box { w: .Fill, h: .Hug, style: div_pad }) { mut v =>
                                         v.rect("dl", ui.Box { w: .Fill, h: .Fixed { pt: 0.5 }, style: v.style(ui.Style { bg: .Some(pal.popup_divider) }) })
                                     }
                                 }
@@ -627,37 +628,16 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        // Bottom-anchored OneuixDialog: File Browser
-        oneuix_dialog(mut v, "dlg_picker", pal, s.dlg_picker_anim, s.back_shrink_anim, s.picker_open, "Select image", s.picker_dir, .ClosePicker) { mut v =>
-            v.row("nav", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-                oneuix_dialog_action(mut v, "btn_up", pal, "Up", false, false, .BrowseUp)
-                oneuix_dialog_action(mut v, "btn_close_p", pal, "Cancel", false, false, .ClosePicker)
-            }
-            v.col("flist", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                let count = s.picker_entries.len()
-                let show = if count > 10u64 { 10u64 } else { count }
-                if show == 0u64 {
-                    v.text("empty", if s.async_pending_op == AOP_LIST_DIR { "Loading folder..." } else { "No .img, .gz, or .zip files here" }, row_sub)
-                }
-                for i in 0..show {
-                    let e = s.picker_entries[i]
-                    let prefix = if e.is_dir { "[DIR] " } else { "" }
-                    let row_st = v.style(ui.Style { pad: ui.Insets.xy(4.0, 10.0), pressed_opacity: .Some(0.65) })
-                    v.row("fe_${i}", ui.Box { w: .Fill, style: row_st }) { mut v =>
-                        v.on_click(.PickEntry(i))
-                        v.text("fn", "${prefix}${e.name}", row_title)
-                    }
-                    if i + 1u64 < show { oneuix_divider(mut v, "fdiv_${i}", pal) }
-                }
-            }
-        }
-
-        // Bottom-anchored OneuixDialog: Installed Partitions
+        // Bottom-anchored OneuixDialog: Installed Partitions (with in_use & has_meta_enc!)
         let pmsg_text = ""
         for i in 0..part_count {
             if i > 0u64 { pmsg_text.push("\n") }
             pmsg_text.push("• ${s.dsu.partitions[i]}")
         }
+        let slot_lbl = if s.dsu.active_slot.is_empty() { "—" } else { s.dsu.active_slot }
+        let inuse_lbl = if s.dsu.in_use { "Yes (running in DSU)" } else { "No" }
+        let meta_lbl = if s.dsu.has_meta_enc { "Present (preserved on keep)" } else { "None" }
+        pmsg_text.push("\n\nActive slot: ${slot_lbl}\nBooted in DSU: ${inuse_lbl}\nMetadata encryption: ${meta_lbl}")
         oneuix_dialog(mut v, "dlg_parts", pal, s.dlg_parts_anim, s.back_shrink_anim, s.show_partitions, "Installed Partitions (${part_count})", pmsg_text, .ClosePartitionsDialog) { mut v =>
             v.row("pbtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
                 oneuix_dialog_action(mut v, "p_ref", pal, "Refresh", false, false, .Refresh(3u64))
@@ -667,7 +647,8 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
 
         // Bottom-anchored OneuixDialog: Keep vs Discard userdata on update
         let ud_label = if s.dsu.userdata_bytes > 0u64 { " (${format_gib(s.dsu.userdata_bytes)})" } else { "" }
-        let update_msg = "Another DSU is currently installed${ud_label}.\n\n• Keep userdata: updates OS partitions and preserves your apps & data.\n\n• Discard userdata: wipes the old DSU and creates a fresh ${STORAGE_LABELS[s.storage_idx]} image."
+        let enc_note = if s.dsu.has_meta_enc { " + metadata encryption" } else { "" }
+        let update_msg = "Another DSU is currently installed${ud_label}.\n\n• Keep userdata: sparse-restores your apps & data${enc_note} with automatic rollback on failure.\n\n• Discard userdata: wipes the old DSU and creates a fresh ${STORAGE_LABELS[s.storage_idx]} image."
         oneuix_dialog(mut v, "dlg_update", pal, s.dlg_update_anim, s.back_shrink_anim, s.show_update, "DSU already installed", update_msg, .CloseUpdateDialog) { mut v =>
             v.row("ubtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
                 oneuix_dialog_action(mut v, "u_cancel", pal, "Cancel", false, false, .CloseUpdateDialog)
@@ -699,9 +680,20 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-fn close_topmost_overlay(mut s: AppState) -> bool {
+fn begin_popup_transition(mut s: AppState, open: bool, now_ns: u64) {
+    s.storage_open = open
+    s.popup_visible = true
+    s.popup_start_ns = now_ns
+    if open {
+        s.popup_alpha = 0.05
+        s.popup_scale = OX_POPUP_INITIAL_SCALE
+    }
+    s.animating = true
+}
+
+fn close_topmost_overlay(mut s: AppState, now_ns: u64) -> bool {
     if s.storage_open {
-        s.storage_open = false
+        begin_popup_transition(mut s, false, now_ns)
         s.back_shrink_anim = 1.0
         return true
     }
@@ -725,12 +717,24 @@ fn close_topmost_overlay(mut s: AppState) -> bool {
         s.back_shrink_anim = 1.0
         return true
     }
-    if s.picker_open {
-        s.picker_open = false
-        s.back_shrink_anim = 1.0
-        return true
-    }
     false
+}
+
+fn start_fresh_or_keep(mut s: AppState, keep: bool) needs { DsuSys } {
+    DsuSys.reset_progress()
+    let rid = DsuSys.next_run_id()
+    s.install_run_id = rid
+    s.show_progress = true
+    s.installing = true
+    s.progress_pct = 2u64
+    s.progress_shown = 0.02
+    s.progress_msg = if keep { "Starting rollback-safe update..." } else { "Launching native flasher..." }
+    s.log_text = ""
+    s.async_pending_op = AOP_START_INSTALL
+    let _ = submit_async(
+        AOP_START_INSTALL,
+        start_install_cmd(s.selected_path, STORAGE_BYTES[s.storage_idx], keep, s.install_sticky, rid),
+    )
 }
 
 fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { DsuSys } {
@@ -744,7 +748,12 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
         }
         .ToggleEnable => {
             if s.dsu.installed {
+                // OPTIMISTIC INSTANT FLIP (0ms switch animation start!)
                 let next = !s.dsu.enabled
+                s.dsu.enabled = next
+                if !next { s.dsu.sticky = false }
+                s.opt_enable_active = true
+                s.animating = true
                 DsuSys.haptic(if next { HAPTIC_SWITCH_ON } else { HAPTIC_SWITCH_OFF })
                 s.async_pending_op = AOP_TOGGLE_ENABLE
                 let _ = submit_async(AOP_TOGGLE_ENABLE, set_enable_cmd(next, s.dsu.sticky))
@@ -753,12 +762,18 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
         .ToggleSticky => {
             let show_reboot = s.dsu.installed && s.selected_path.is_empty()
             if show_reboot {
+                // OPTIMISTIC INSTANT FLIP (0ms switch animation start!)
                 let next = !s.dsu.sticky
+                s.dsu.sticky = next
+                if next { s.dsu.enabled = true }
+                s.opt_sticky_active = true
+                s.animating = true
                 DsuSys.haptic(if next { HAPTIC_SWITCH_ON } else { HAPTIC_SWITCH_OFF })
                 s.async_pending_op = AOP_TOGGLE_STICKY
                 let _ = submit_async(AOP_TOGGLE_STICKY, set_enable_cmd(true, next))
             } else {
                 s.install_sticky = !s.install_sticky
+                s.animating = true
                 DsuSys.haptic(if s.install_sticky { HAPTIC_SWITCH_ON } else { HAPTIC_SWITCH_OFF })
             }
         }
@@ -771,6 +786,10 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
                     let want = rx > 0.5
                     s.sw_en_anim = rx
                     if s.dsu.installed && want != s.dsu.enabled {
+                        s.dsu.enabled = want
+                        if !want { s.dsu.sticky = false }
+                        s.opt_enable_active = true
+                        s.animating = true
                         DsuSys.haptic(if want { HAPTIC_SWITCH_ON } else { HAPTIC_SWITCH_OFF })
                         s.async_pending_op = AOP_TOGGLE_ENABLE
                         let _ = submit_async(AOP_TOGGLE_ENABLE, set_enable_cmd(want, s.dsu.sticky))
@@ -790,12 +809,17 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
                     let show_reboot = s.dsu.installed && s.selected_path.is_empty()
                     if show_reboot {
                         if want != s.dsu.sticky {
+                            s.dsu.sticky = want
+                            if want { s.dsu.enabled = true }
+                            s.opt_sticky_active = true
+                            s.animating = true
                             DsuSys.haptic(if want { HAPTIC_SWITCH_ON } else { HAPTIC_SWITCH_OFF })
                             s.async_pending_op = AOP_TOGGLE_STICKY
                             let _ = submit_async(AOP_TOGGLE_STICKY, set_enable_cmd(true, want))
                         }
                     } else if want != s.install_sticky {
                         s.install_sticky = want
+                        s.animating = true
                         DsuSys.haptic(if want { HAPTIC_SWITCH_ON } else { HAPTIC_SWITCH_OFF })
                     }
                 }
@@ -804,47 +828,24 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
         }
         .OpenPicker => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.picker_open = true
-            s.back_shrink_anim = 0.0
-            s.async_pending_op = AOP_LIST_DIR
-            let _ = submit_async(AOP_LIST_DIR, list_dir_cmd(s.picker_dir))
-        }
-        .ClosePicker => { s.picker_open = false }
-        .BrowseUp => {
-            DsuSys.haptic(HAPTIC_CLICK)
-            s.picker_dir = parent_dir(s.picker_dir)
-            s.async_pending_op = AOP_LIST_DIR
-            let _ = submit_async(AOP_LIST_DIR, list_dir_cmd(s.picker_dir))
-        }
-        .PickEntry(idx) => {
-            if idx < s.picker_entries.len() {
-                DsuSys.haptic(HAPTIC_CLICK)
-                let e = s.picker_entries[idx]
-                let next = if s.picker_dir == "/" { "/${e.name}" } else { "${s.picker_dir}/${e.name}" }
-                if e.is_dir {
-                    s.picker_dir = next
-                    s.async_pending_op = AOP_LIST_DIR
-                    let _ = submit_async(AOP_LIST_DIR, list_dir_cmd(s.picker_dir))
-                } else {
-                    s.selected_path = next
-                    s.picker_open = false
-                    s.async_pending_op = AOP_FILE_SIZE
-                    let _ = submit_async(AOP_FILE_SIZE, file_size_cmd(s.selected_path))
-                }
-            }
+            // Launch native Android ACTION_OPEN_DOCUMENT system file picker!
+            DsuSys.open_picker()
         }
         .ToggleStorageMenu => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.storage_open = !s.storage_open
-            s.back_shrink_anim = 0.0
+            begin_popup_transition(mut s, !s.storage_open, s.anim_last_ns)
         }
-        .CloseStorageMenu => { s.storage_open = false }
+        .CloseStorageMenu => {
+            if s.storage_open {
+                begin_popup_transition(mut s, false, s.anim_last_ns)
+            }
+        }
         .SelectStorage(idx) => {
             if idx < 4u64 {
                 DsuSys.haptic(HAPTIC_TICK)
                 s.storage_idx = idx
             }
-            s.storage_open = false
+            begin_popup_transition(mut s, false, s.anim_last_ns)
         }
         .ClickMainButton => {
             DsuSys.haptic(HAPTIC_CLICK)
@@ -852,16 +853,14 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
             if show_reboot {
                 s.show_reboot = true
                 s.back_shrink_anim = 0.0
+                s.animating = true
             } else if !s.selected_path.is_empty() {
                 if s.dsu.installed {
                     s.show_update = true
                     s.back_shrink_anim = 0.0
+                    s.animating = true
                 } else {
-                    s.show_progress = true
-                    s.installing = true
-                    s.progress_pct = 5u64
-                    s.progress_msg = "Starting install..."
-                    let _ = start_install_bg(s.selected_path, STORAGE_BYTES[s.storage_idx], false, s.install_sticky)
+                    start_fresh_or_keep(mut s, false)
                 }
             }
         }
@@ -869,11 +868,18 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
             DsuSys.haptic(HAPTIC_CLICK)
             s.show_discard = true
             s.back_shrink_anim = 0.0
+            s.animating = true
         }
-        .CloseDiscardDialog => { s.show_discard = false }
+        .CloseDiscardDialog => { s.show_discard = false; s.animating = true }
         .ConfirmDiscard => {
             DsuSys.haptic(HAPTIC_CLICK)
+            DsuSys.reset_progress()
             s.show_discard = false
+            s.show_progress = false
+            s.installing = false
+            s.install_run_id = 0u64
+            s.progress_pct = 0u64
+            s.progress_shown = 0.0
             s.refreshing_tile = 3u64
             s.async_pending_op = AOP_DISCARD
             let _ = submit_async(AOP_DISCARD, discard_cmd())
@@ -882,8 +888,9 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
             DsuSys.haptic(HAPTIC_CLICK)
             s.show_reboot = true
             s.back_shrink_anim = 0.0
+            s.animating = true
         }
-        .CloseRebootDialog => { s.show_reboot = false }
+        .CloseRebootDialog => { s.show_reboot = false; s.animating = true }
         .ConfirmReboot => {
             DsuSys.haptic(HAPTIC_CLICK)
             s.show_reboot = false
@@ -898,34 +905,43 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
             DsuSys.haptic(HAPTIC_CLICK)
             s.show_partitions = true
             s.back_shrink_anim = 0.0
+            s.animating = true
         }
-        .ClosePartitionsDialog => { s.show_partitions = false }
-        .CloseUpdateDialog => { s.show_update = false }
+        .ClosePartitionsDialog => { s.show_partitions = false; s.animating = true }
+        .CloseUpdateDialog => { s.show_update = false; s.animating = true }
         .ConfirmInstallFresh => {
             DsuSys.haptic(HAPTIC_CLICK)
             s.show_update = false
-            s.show_progress = true
-            s.installing = true
-            s.progress_pct = 5u64
-            s.progress_msg = "Starting fresh install..."
-            let _ = start_install_bg(s.selected_path, STORAGE_BYTES[s.storage_idx], false, s.install_sticky)
+            start_fresh_or_keep(mut s, false)
         }
         .ConfirmInstallKeep => {
             DsuSys.haptic(HAPTIC_CLICK)
             s.show_update = false
-            s.show_progress = true
-            s.installing = true
-            s.progress_pct = 5u64
-            s.progress_msg = "Backing up userdata..."
-            let _ = start_install_bg(s.selected_path, STORAGE_BYTES[s.storage_idx], true, s.install_sticky)
+            start_fresh_or_keep(mut s, true)
         }
         .BackPressed => {
-            if close_topmost_overlay(mut s) {
+            if close_topmost_overlay(mut s, s.anim_last_ns) {
                 DsuSys.haptic(HAPTIC_TICK)
             }
         }
     }
     move cmds
+}
+
+fn poll_picked_file(mut s: AppState) -> bool needs { DsuSys } {
+    let buf: Vec<u8> = []
+    for _ in 0..2048u64 { buf.push(0u8) }
+    let n = DsuSys.poll_picked(mut buf)
+    if n < 0i64 { return false }
+    if n == 0i64 { return false }
+    let path = std.text.from_utf8_slice(buf[0u64..n.to_u64()]) ?? ""
+    if path.is_empty() { return false }
+    s.selected_path = path
+    s.selected_size = 0u64
+    s.selected_info = InspectInfo {}
+    s.async_pending_op = AOP_INSPECT_FILE
+    let _ = submit_async(AOP_INSPECT_FILE, inspect_file_cmd(s.selected_path))
+    true
 }
 
 fn poll_async_results(mut s: AppState) -> bool needs { DsuSys } {
@@ -944,10 +960,19 @@ fn poll_async_results(mut s: AppState) -> bool needs { DsuSys } {
     if op == AOP_STATUS || op == AOP_TOGGLE_ENABLE || op == AOP_TOGGLE_STICKY || op == AOP_DISCARD {
         s.dsu = parse_status_raw(raw, DsuSys.data_free())
         s.refreshing_tile = 99u64
-    } else if op == AOP_LIST_DIR {
-        s.picker_entries = parse_dir_raw(raw)
-    } else if op == AOP_FILE_SIZE {
-        s.selected_size = parse_u64_prefix(raw)
+        s.opt_enable_active = false
+        s.opt_sticky_active = false
+    } else if op == AOP_INSPECT_FILE {
+        let info = parse_inspect_raw(raw)
+        s.selected_size = if info.os_bytes > 0u64 { info.os_bytes } else { info.file_size }
+        s.selected_info = info
+    } else if op == AOP_START_INSTALL {
+        if raw.contains("ERR") {
+            s.installing = false
+            s.install_run_id = 0u64
+            s.progress_pct = 0u64
+            s.progress_msg = "Failed to launch libblood_flash.so"
+        }
     } else if op == AOP_REBOOT_ENABLE {
         s.dsu = parse_status_raw(raw, DsuSys.data_free())
         reboot_dsu()
@@ -959,27 +984,45 @@ fn poll_async_results(mut s: AppState) -> bool needs { DsuSys } {
 }
 
 fn poll_install_progress(mut s: AppState, now_ns: u64) -> bool needs { DsuSys } {
-    if !s.installing { return false }
-    if now_ns > s.last_poll_ns && now_ns - s.last_poll_ns < 300_000_000u64 { return false }
+    if !s.installing || s.install_run_id == 0u64 { return false }
+    if now_ns > s.last_poll_ns && now_ns - s.last_poll_ns < 250_000_000u64 { return false }
     s.last_poll_ns = now_ns
 
     let raw = read_text_file("/data/local/tmp/.blood_dsu_prog")
+    if raw.is_empty() { return false }
+
+    let file_run: u64 = 0u64
+    let pct: u64 = 0u64
+    let msg: str = ""
     let done = false
+    let err = false
     for line in raw.lines() {
         let t = line.trim()
-        if t.starts_with("PCT=") { s.progress_pct = parse_u64_prefix(t[4u64..t.len()]) }
-        else if t.starts_with("MSG=") { s.progress_msg = t[4u64..t.len()].clone() }
+        if t.starts_with("RUN=") { file_run = parse_u64_prefix(t[4u64..t.len()]) }
+        else if t.starts_with("PCT=") { pct = parse_u64_prefix(t[4u64..t.len()]) }
+        else if t.starts_with("MSG=") { msg = t[4u64..t.len()].clone() }
         else if t == "DONE=1" { done = true }
+        else if t == "ERR=1" { err = true }
     }
+
+    // STRICT NONCE CHECK: ignore any stale progress file from a previous flash!
+    if file_run != s.install_run_id { return false }
+
+    s.progress_pct = pct
+    if !msg.is_empty() { s.progress_msg = msg }
+
     let logs = read_text_file("/data/local/tmp/.blood_dsu_log")
     if !logs.is_empty() { s.log_text = logs }
+
     if done {
         s.installing = false
+        s.install_run_id = 0u64
         s.async_pending_op = AOP_STATUS
         let _ = submit_async(AOP_STATUS, status_cmd())
-        if s.progress_pct == 100u64 {
+        if !err && pct == 100u64 {
             s.selected_path = ""
             s.selected_size = 0u64
+            s.selected_info = InspectInfo {}
         }
     }
     true
@@ -1024,9 +1067,43 @@ fn step_animations(mut s: AppState, now_ns: u64) -> bool {
     if ox_step_recoil(mut s.recoil_6, s.pressed_slot == RC_T_PARTS, dt_ms) { busy = true }
     if ox_step_recoil(mut s.recoil_7, s.pressed_slot == RC_UD_ROW, dt_ms) { busy = true }
 
-    let pop_dur = if s.storage_open { OX_POPUP_ENTER_MS } else { OX_POPUP_EXIT_MS }
-    if ox_step_anim(mut s.popup_anim, if s.storage_open { 1.0 } else { 0.0 }, dt_ms, pop_dur) { busy = true }
-    if ox_step_anim(mut s.dlg_picker_anim, if s.picker_open { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
+    // Wall-clock OneuixPopupMenu transition (exact PopupMenu.kt durations — NEVER stalls at 5-10%!)
+    if s.popup_visible {
+        let elapsed_ms: f32 = if s.popup_start_ns == 0u64 {
+            s.popup_start_ns = now_ns
+            0.0
+        } else if now_ns > s.popup_start_ns {
+            ((now_ns - s.popup_start_ns).to_f32()) / 1_000_000.0
+        } else {
+            0.0
+        }
+        if s.storage_open {
+            let ta = ox_clamp01(elapsed_ms / 200.0)
+            let ts = ox_clamp01(elapsed_ms / OX_POPUP_ENTER_MS)
+            s.popup_alpha = ta
+            s.popup_scale = OX_POPUP_INITIAL_SCALE + (1.0 - OX_POPUP_INITIAL_SCALE) * ox_ease_elastic50(ts)
+            if elapsed_ms < OX_POPUP_ENTER_MS {
+                busy = true
+            } else {
+                s.popup_alpha = 1.0
+                s.popup_scale = 1.0
+                s.needs_rebuild = true
+            }
+        } else {
+            let t = ox_clamp01(elapsed_ms / OX_POPUP_EXIT_MS)
+            if t >= 1.0 {
+                s.popup_visible = false
+                s.popup_alpha = 0.0
+                s.popup_scale = OX_POPUP_INITIAL_SCALE
+                s.needs_rebuild = true
+            } else {
+                s.popup_alpha = 1.0 - t
+                s.popup_scale = 1.0 - (1.0 - OX_POPUP_INITIAL_SCALE) * ox_ease_sine_in_out_33(t)
+                busy = true
+            }
+        }
+    }
+
     if ox_step_anim(mut s.dlg_parts_anim, if s.show_partitions { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
     if ox_step_anim(mut s.dlg_update_anim, if s.show_update { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
     if ox_step_anim(mut s.dlg_discard_anim, if s.show_discard { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
@@ -1054,7 +1131,6 @@ pub fn open(snapshot: Option<std.ffi.Ptr<u8>>, snapshot_len: std.ffi.CSize) -> u
     let dark = DsuSys.is_dark_mode() != 0u32
     app.is_dark = dark
     DsuSys.set_system_bars(if dark { 1u32 } else { 0u32 })
-    // Show free /data instantly, then fetch root status asynchronously so launch never blocks!
     app.dsu.data_free_bytes = DsuSys.data_free()
     app.refreshing_tile = 0u64
     app.async_pending_op = AOP_STATUS
@@ -1097,12 +1173,12 @@ pub fn event(
     let _ = text
     let _ = text_len
     let .Some(holder) = std.hot.try_box_take<Holder>(handle) else { return 0u32 }
+    if now_ns > 0u64 { holder.last_now_ns = now_ns }
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
 
-    // Direct Back key handling when any overlay is open (ensures REQ_HANDLED is always set cleanly)
     let overlay_was_open = has_any_overlay(holder.app)
     if kind == ui.engine.EV_KEY && a == 27 && overlay_was_open {
-        let _ = close_topmost_overlay(mut holder.app)
+        let _ = close_topmost_overlay(mut holder.app, now_ns)
         DsuSys.haptic(HAPTIC_TICK)
         holder.app.needs_rebuild = true
         holder.app.animating = true
@@ -1111,7 +1187,6 @@ pub fn event(
         ui.android.route_with(mut holder.surface.inner.window, mut holder.app, ev, draw, on)
     }
 
-    // Track pressed widget for OneuixRecoil scale-down (zero-cost ID check)
     let new_pressed_slot = slot_from_pressed_id(holder.surface.inner.window.pressed())
     if new_pressed_slot != holder.app.pressed_slot {
         holder.app.pressed_slot = new_pressed_slot
@@ -1119,7 +1194,6 @@ pub fn event(
         holder.app.needs_rebuild = true
     }
 
-    // Check live system Light/Dark theme change every ~250ms (instant on config change)
     if now_ns == 0u64 || now_ns <= holder.app.last_theme_poll_ns || now_ns - holder.app.last_theme_poll_ns >= 250_000_000u64 {
         holder.app.last_theme_poll_ns = now_ns
         let dark_now = DsuSys.is_dark_mode() != 0u32
@@ -1130,7 +1204,6 @@ pub fn event(
         }
     }
 
-    // Sync live scroll_y for collapsing OneuixTopAppBar & live ud_row anchor rect
     let cur_scroll = holder.surface.inner.window.scroll_of(scroll_node_id())
     if std.f32.abs(cur_scroll - holder.last_scroll_y) > 0.5 {
         holder.last_scroll_y = cur_scroll
@@ -1144,7 +1217,11 @@ pub fn event(
         }
     }
 
-    // Poll async root worker results (never blocks UI thread!)
+    // Check Android system picker result (ACTION_OPEN_DOCUMENT -> JNI)
+    if poll_picked_file(mut holder.app) {
+        holder.app.needs_rebuild = true
+    }
+
     if poll_async_results(mut holder.app) {
         holder.app.needs_rebuild = true
     }
@@ -1158,7 +1235,6 @@ pub fn event(
             holder.surface.inner.window.invalidate()
             holder.app.needs_rebuild = false
         }
-        // Only run frame_with when there's actually work (idle CPU/GPU = 0%!)
         holder.surface.frame_with(holder.app, handle, draw)
     } else if holder.app.needs_rebuild {
         holder.surface.inner.window.invalidate()
