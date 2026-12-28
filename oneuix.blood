@@ -522,28 +522,31 @@ pub fn oneuix_dot_spinner<Msg>(
 }
 
 // ---------------------------------------------------------------------------
-// OneuixDialog (bottom-anchored, 300ms SineOut80 slide + fade, group_opacity
-// single-layer GPU composite, predictive-back shrink to 0.90!)
+// OneuixDialog (EXACT verbatim port of Dialog.kt:
+// - Centered 380dp max on tablets (vp.w >= 600); bottom-aligned on portrait phones
+// - Full-screen darkened scrim (#000000 @ 0.56 dark / 0.40 light)
+// - Title 17sp, body 14sp dialogBody, buttons 18sp onSurface (or destructive red)
+// - Wall-clock alpha/progress passed in so Back NEVER leaves a ghost!)
 // ---------------------------------------------------------------------------
 
 pub fn oneuix_dialog<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     pal: OneuixPalette,
-    anim_raw: f32,
+    alpha_in: f32,
+    prog_in: f32,
     back_shrink: f32,
-    opening: bool,
+    visible: bool,
     title: str,
     message: str,
     move on_close: Msg,
     body: |mut ui.View<Msg>| -> (),
 ) {
-    let raw = ox_clamp01(anim_raw)
-    if raw <= 0.002 && !opening { return }
-    let eased = ox_ease_sine_out_80(raw)
-    let raw_fade = if opening { ox_clamp01(raw * 2.0) } else { ox_clamp01(raw * 3.0) }
-    let fade: f32 = if raw_fade >= 0.995 { 1.0 } else { raw_fade }
-    let lift_bottom = 24.0 + (1.0 - eased) * OX_DIALOG_TRANSLATE_DP
+    if !visible || alpha_in <= 0.01 { return }
+    let vp = v.vp()
+    let is_bottom = vp.w < 600.0 && vp.h > vp.w
+    let fade = ox_clamp01(alpha_in)
+    let eased = ox_clamp01(prog_in)
     let bs = ox_ease_predictive_back(ox_clamp01(back_shrink))
     let back_scale = 1.0 - (1.0 - OX_BACK_MIN_SCALE) * bs
 
@@ -552,18 +555,16 @@ pub fn oneuix_dialog<Msg: std.Clone>(
         blocks_input: true
         bg: .Some(ui.Color.from_rgb(0x000000u32, pal.scrim_alpha * fade))
     })
-    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        group_opacity: fade < 1.0
         bg: .Some(pal.surface)
         radius: OX_CARD_RADIUS
         corners: .Rounded
         opacity: fade
         scale: (0.96 + 0.04 * eased) * back_scale
         anchor_x: 0.5
-        anchor_y: 1.0
+        anchor_y: if is_bottom { 1.0 } else { 0.5 }
         pad: ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 20.0 }
     })
     let title_st = v.style(ui.Style {
@@ -574,21 +575,32 @@ pub fn oneuix_dialog<Msg: std.Clone>(
         font: ui.Font.sized(14.0, ui.FACE_REGULAR)
         color: .Some(pal.dialog_body)
     })
+    let lift = (1.0 - eased) * 28.0
     let outer_pad = v.style(ui.Style {
-        pad: ui.Insets { left: 10.0, top: 16.0, right: 10.0, bottom: lift_bottom }
+        pad: ui.Insets {
+            left: 10.0
+            top: 16.0 + lift
+            right: 10.0
+            bottom: if is_bottom { 16.0 + lift } else { 16.0 }
+        }
     })
+    let panel_w: ui.Sizing = if is_bottom { .Fill } else { .Fixed { pt: std.num.min<f32>(380.0, vp.w - 40.0) } }
 
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
         v.key(.Escape, ui.Mods {}, on_close.clone())
-        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        // Explicit full-screen opaque-alpha scrim rect guarantees dark dim behind dialog!
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x000000u32, pal.scrim_alpha * fade))
+        }) })
         v.on_click(move on_close.clone())
-        v.col("anchor", ui.Box { w: .Fill, h: .Fill, style: outer_pad }) { mut v =>
+        v.col("anchor", ui.Box { w: .Fill, h: .Fill, align: .Center, style: outer_pad }) { mut v =>
             v.space()
-            v.col("panel", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: panel_st }) { mut v =>
+            v.col("panel", ui.Box { w: panel_w, h: .Hug, gap: 12.0, style: panel_st }) { mut v =>
                 if !title.is_empty() { v.text("title", title, title_st) }
                 if !message.is_empty() { v.text("msg", message, msg_st) }
                 body(mut v)
             }
+            if !is_bottom { v.space() }
         }
     }
 }
@@ -602,25 +614,21 @@ pub fn oneuix_dialog_action<Msg>(
     accent: bool,
     move msg: Msg,
 ) {
-    let col = if destructive {
-        pal.destructive
-    } else if accent {
-        pal.primary
-    } else {
-        pal.on_surface
-    }
+    let _ = accent
+    // Exact Dialog.kt button colors: destructive -> red, all others -> onSurface (#FAFAFF / #010102)
+    let col = if destructive { pal.destructive } else { pal.on_surface }
     let st = v.style(ui.Style {
-        radius: 18.0
+        radius: 26.0
         corners: .Rounded
-        pad: ui.Insets.xy(12.0, 10.0)
+        pad: ui.Insets.xy(14.0, 8.0)
         pressed_opacity: .Some(0.65)
         hover_bg: .Some(pal.ripple.with_alpha(pal.ripple.a * 0.5))
     })
     let txt_st = v.style(ui.Style {
-        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
         color: .Some(col)
     })
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, style: st }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.space()
         v.text("lbl", label, txt_st)

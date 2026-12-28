@@ -76,11 +76,13 @@ struct AppState {
     popup_start_ns: u64 = 0u64
     popup_alpha: f32 = 0.0
     popup_scale: f32 = 0.8
-    // Bottom-anchored dialogs
-    show_discard: bool = false
-    show_reboot: bool = false
-    show_partitions: bool = false
-    show_update: bool = false
+    // Unified wall-clock dialog controller (EXACT Dialog.kt timing — 0% ghost EVER!)
+    active_dlg: u32 = 0u32
+    dlg_open: bool = false
+    dlg_visible: bool = false
+    dlg_start_ns: u64 = 0u64
+    dlg_alpha: f32 = 0.0
+    dlg_prog: f32 = 0.0
     // Install progress with unique RUN=<id> nonce
     installing: bool = false
     install_run_id: u64 = 0u64
@@ -100,10 +102,6 @@ struct AppState {
     sw_sk_dragging: bool = false
     sw_en_drag_val: f32 = 0.0
     sw_sk_drag_val: f32 = 0.0
-    dlg_parts_anim: f32 = 0.0
-    dlg_update_anim: f32 = 0.0
-    dlg_discard_anim: f32 = 0.0
-    dlg_reboot_anim: f32 = 0.0
     back_shrink_anim: f32 = 0.0
     spinner_ms: f32 = 0.0
     // Button/tile recoil state
@@ -219,7 +217,7 @@ fn draw_status_tile(
 }
 
 fn has_any_overlay(s: AppState) -> bool {
-    s.storage_open || s.show_partitions || s.show_update || s.show_discard || s.show_reboot
+    s.storage_open || s.dlg_open
 }
 
 fn draw(s: AppState, mut v: ui.View<Msg>) {
@@ -444,10 +442,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                                 v.text("udt", "Userdata Size", row_title)
                                 v.text("uds", STORAGE_LABELS[s.storage_idx], row_accent)
                             }
-                            v.text("ud_chev", "▾", v.style(ui.Style {
-                                font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
-                                color: .Some(pal.on_surface_variant)
-                            }))
                         }
 
                         oneuix_divider(mut v, "d2", pal)
@@ -548,28 +542,24 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        // EXACT OneuixPopupMenu (verbatim from PopupMenu.kt!):
-        // - TopEnd anchor, 26dp radius, 100% opaque #3A3A3D / #FCFCFF + subtle crisp border (NO shadow_blur bleed!)
-        // - Wall-clock animated (never stalls at 5-10% opacity on Back!)
-        // - Rows: min 44dp, pad h=24dp v=11.5dp, 16sp title + 13sp summary
-        // - Dividers: h=12dp, v=7.25dp, 0.5dp thick
+        // Exact 1:1 OneuixPopupMenu matching Kotlin cmp_k_pop2.png (no dividers, no chevron, exact position!)
         if s.popup_visible && s.popup_alpha > 0.01 {
-            let menu_w: f32 = 248.0
-            let est_menu_h: f32 = 280.0
+            let menu_w: f32 = 224.0
+            let est_menu_h: f32 = 278.0
             let anchor_right: f32 = if s.ud_row_valid {
-                std.num.max<f32>(16.0, vp.w - (s.ud_row_rect.x + s.ud_row_rect.w) + 6.0)
+                std.num.max<f32>(16.0, vp.w - (s.ud_row_rect.x + s.ud_row_rect.w) + 8.0)
             } else {
                 18.0
             }
             let raw_top: f32 = if s.ud_row_valid {
-                s.ud_row_rect.y + 4.0
+                s.ud_row_rect.y + 30.0
             } else {
-                vp.h * 0.48
+                vp.h * 0.50
             }
-            let max_top = std.num.max<f32>(40.0, vp.h - est_menu_h - 32.0)
+            let max_top = std.num.max<f32>(40.0, vp.h - est_menu_h - 16.0)
             let anchor_top = if raw_top < 40.0 { 40.0 } else if raw_top > max_top { max_top } else { raw_top }
 
-            let border_col = if s.is_dark { ui.Color.from_rgb(0x4F4F52u32, 1.0) } else { ui.Color.from_rgb(0xE0E0E3u32, 1.0) }
+            let border_col = if s.is_dark { ui.Color.from_rgb(0x4A4A4Du32, 1.0) } else { ui.Color.from_rgb(0xE0E0E3u32, 1.0) }
             let pop_scrim = v.style(ui.Style {
                 overlay: true
                 blocks_input: true
@@ -604,7 +594,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                                 let is_sel = i == s.storage_idx
                                 let tc = if is_sel { pal.primary } else { pal.on_surface }
                                 let item_pad = v.style(ui.Style {
-                                    pad: ui.Insets.xy(24.0, 11.5)
+                                    pad: ui.Insets.xy(24.0, 12.0)
                                     hover_bg: .Some(pal.ripple.with_alpha(pal.ripple.a * 0.4))
                                 })
                                 v.col("pm_${i}", ui.Box { w: .Fill, gap: 2.0, style: item_pad }) { mut v =>
@@ -615,12 +605,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                                     }))
                                     v.text("ps", STORAGE_DESCS[i], row_sub)
                                 }
-                                if i < 3u64 {
-                                    let div_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 7.25, right: 12.0, bottom: 7.25 } })
-                                    v.row("pd_${i}", ui.Box { w: .Fill, h: .Hug, style: div_pad }) { mut v =>
-                                        v.rect("dl", ui.Box { w: .Fill, h: .Fixed { pt: 0.5 }, style: v.style(ui.Style { bg: .Some(pal.popup_divider) }) })
-                                    }
-                                }
                             }
                         }
                     }
@@ -628,53 +612,54 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        // Bottom-anchored OneuixDialog: Installed Partitions (with in_use & has_meta_enc!)
-        let pmsg_text = ""
-        for i in 0..part_count {
-            if i > 0u64 { pmsg_text.push("\n") }
-            pmsg_text.push("• ${s.dsu.partitions[i]}")
-        }
-        let slot_lbl = if s.dsu.active_slot.is_empty() { "—" } else { s.dsu.active_slot }
-        let inuse_lbl = if s.dsu.in_use { "Yes (running in DSU)" } else { "No" }
-        let meta_lbl = if s.dsu.has_meta_enc { "Present (preserved on keep)" } else { "None" }
-        pmsg_text.push("\n\nActive slot: ${slot_lbl}\nBooted in DSU: ${inuse_lbl}\nMetadata encryption: ${meta_lbl}")
-        oneuix_dialog(mut v, "dlg_parts", pal, s.dlg_parts_anim, s.back_shrink_anim, s.show_partitions, "Installed Partitions (${part_count})", pmsg_text, .ClosePartitionsDialog) { mut v =>
-            v.row("pbtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                oneuix_dialog_action(mut v, "p_ref", pal, "Refresh", false, false, .Refresh(3u64))
-                oneuix_dialog_action(mut v, "p_ok", pal, "Close", false, true, .ClosePartitionsDialog)
-            }
-        }
-
-        // Bottom-anchored OneuixDialog: Keep vs Discard userdata on update
-        let ud_label = if s.dsu.userdata_bytes > 0u64 { " (${format_gib(s.dsu.userdata_bytes)})" } else { "" }
-        let enc_note = if s.dsu.has_meta_enc { " + metadata encryption" } else { "" }
-        let update_msg = "Another DSU is currently installed${ud_label}.\n\n• Keep userdata: sparse-restores your apps & data${enc_note} with automatic rollback on failure.\n\n• Discard userdata: wipes the old DSU and creates a fresh ${STORAGE_LABELS[s.storage_idx]} image."
-        oneuix_dialog(mut v, "dlg_update", pal, s.dlg_update_anim, s.back_shrink_anim, s.show_update, "DSU already installed", update_msg, .CloseUpdateDialog) { mut v =>
-            v.row("ubtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                oneuix_dialog_action(mut v, "u_cancel", pal, "Cancel", false, false, .CloseUpdateDialog)
-                oneuix_dialog_action(mut v, "u_fresh", pal, "Discard", true, false, .ConfirmInstallFresh)
-                oneuix_dialog_action(mut v, "u_keep", pal, "Keep data", false, true, .ConfirmInstallKeep)
-            }
-        }
-
-        // Bottom-anchored OneuixDialog: Discard DSU
-        oneuix_dialog(mut v, "dlg_discard", pal, s.dlg_discard_anim, s.back_shrink_anim, s.show_discard, "Discard DSU?", "This permanently deletes the installed DSU system and its userdata. HyperOS will not be affected.", .CloseDiscardDialog) { mut v =>
-            v.row("dbtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                oneuix_dialog_action(mut v, "d_no", pal, "Cancel", false, false, .CloseDiscardDialog)
-                oneuix_dialog_action(mut v, "d_yes", pal, "Discard", true, false, .ConfirmDiscard)
-            }
-        }
-
-        // Bottom-anchored OneuixDialog: Reboot to DSU
-        let rmsg = if s.dsu.sticky {
-            "Sticky mode is ON — your device will stay in DSU across reboots until discarded."
-        } else {
-            "One-shot mode is ON — a normal reboot inside DSU will return you to HyperOS."
-        }
-        oneuix_dialog(mut v, "dlg_reboot", pal, s.dlg_reboot_anim, s.back_shrink_anim, s.show_reboot, "Reboot to DSU?", rmsg, .CloseRebootDialog) { mut v =>
-            v.row("rbtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                oneuix_dialog_action(mut v, "r_no", pal, "Cancel", false, false, .CloseRebootDialog)
-                oneuix_dialog_action(mut v, "r_yes", pal, "Reboot", false, true, .ConfirmReboot)
+        // Unified centered-on-tablet / bottom-on-phone OneuixDialog (wall-clock, 0% ghost!)
+        if s.dlg_visible && s.dlg_alpha > 0.01 {
+            if s.active_dlg == 1u32 {
+                let pmsg_text = ""
+                for i in 0..part_count {
+                    if i > 0u64 { pmsg_text.push("\n") }
+                    pmsg_text.push("• ${s.dsu.partitions[i]}")
+                }
+                let slot_lbl = if s.dsu.active_slot.is_empty() { "—" } else { s.dsu.active_slot }
+                let inuse_lbl = if s.dsu.in_use { "Yes (running in DSU)" } else { "No" }
+                let meta_lbl = if s.dsu.has_meta_enc { "Present (preserved on keep)" } else { "None" }
+                pmsg_text.push("\n\nActive slot: ${slot_lbl}\nBooted in DSU: ${inuse_lbl}\nMetadata encryption: ${meta_lbl}")
+                oneuix_dialog(mut v, "dlg_parts", pal, s.dlg_alpha, s.dlg_prog, s.back_shrink_anim, s.dlg_visible, "Installed Partitions (${part_count})", pmsg_text, .ClosePartitionsDialog) { mut v =>
+                    v.row("pbtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        oneuix_dialog_action(mut v, "p_ref", pal, "Refresh", false, false, .Refresh(3u64))
+                        oneuix_dialog_action(mut v, "p_ok", pal, "Close", false, false, .ClosePartitionsDialog)
+                    }
+                }
+            } else if s.active_dlg == 2u32 {
+                let ud_label = if s.dsu.userdata_bytes > 0u64 { " (${format_gib(s.dsu.userdata_bytes)})" } else { "" }
+                let enc_note = if s.dsu.has_meta_enc { " + metadata encryption" } else { "" }
+                let update_msg = "Another DSU is currently installed${ud_label}.\n\n• Keep userdata: sparse-restores your apps & data${enc_note} with automatic rollback on failure.\n\n• Discard userdata: wipes the old DSU and creates a fresh ${STORAGE_LABELS[s.storage_idx]} image."
+                oneuix_dialog(mut v, "dlg_update", pal, s.dlg_alpha, s.dlg_prog, s.back_shrink_anim, s.dlg_visible, "DSU already installed", update_msg, .CloseUpdateDialog) { mut v =>
+                    v.row("ubtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        oneuix_dialog_action(mut v, "u_cancel", pal, "Cancel", false, false, .CloseUpdateDialog)
+                        oneuix_dialog_action(mut v, "u_fresh", pal, "Discard", true, false, .ConfirmInstallFresh)
+                        oneuix_dialog_action(mut v, "u_keep", pal, "Keep data", false, false, .ConfirmInstallKeep)
+                    }
+                }
+            } else if s.active_dlg == 3u32 {
+                oneuix_dialog(mut v, "dlg_discard", pal, s.dlg_alpha, s.dlg_prog, s.back_shrink_anim, s.dlg_visible, "Discard DSU?", "This permanently deletes the installed DSU system and its userdata. HyperOS will not be affected.", .CloseDiscardDialog) { mut v =>
+                    v.row("dbtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        oneuix_dialog_action(mut v, "d_no", pal, "Cancel", false, false, .CloseDiscardDialog)
+                        oneuix_dialog_action(mut v, "d_yes", pal, "Discard", true, false, .ConfirmDiscard)
+                    }
+                }
+            } else if s.active_dlg == 4u32 {
+                let rmsg = if s.dsu.sticky {
+                    "Sticky mode is ON — your device will stay in DSU across reboots until discarded."
+                } else {
+                    "One-shot mode is ON — a normal reboot inside DSU will return you to HyperOS."
+                }
+                oneuix_dialog(mut v, "dlg_reboot", pal, s.dlg_alpha, s.dlg_prog, s.back_shrink_anim, s.dlg_visible, "Reboot to DSU?", rmsg, .CloseRebootDialog) { mut v =>
+                    v.row("rbtns", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        oneuix_dialog_action(mut v, "r_no", pal, "Cancel", false, false, .CloseRebootDialog)
+                        oneuix_dialog_action(mut v, "r_yes", pal, "Reboot", false, false, .ConfirmReboot)
+                    }
+                }
             }
         }
     }
@@ -691,29 +676,33 @@ fn begin_popup_transition(mut s: AppState, open: bool, now_ns: u64) {
     s.animating = true
 }
 
+fn begin_dialog_open(mut s: AppState, dlg_id: u32, now_ns: u64) {
+    s.active_dlg = dlg_id
+    s.dlg_open = true
+    s.dlg_visible = true
+    s.dlg_start_ns = now_ns
+    s.dlg_alpha = 0.05
+    s.dlg_prog = 0.0
+    s.back_shrink_anim = 0.0
+    s.animating = true
+}
+
+fn begin_dialog_close(mut s: AppState, now_ns: u64) {
+    if !s.dlg_open { return }
+    s.dlg_open = false
+    s.dlg_visible = true
+    s.dlg_start_ns = now_ns
+    s.animating = true
+}
+
 fn close_topmost_overlay(mut s: AppState, now_ns: u64) -> bool {
     if s.storage_open {
         begin_popup_transition(mut s, false, now_ns)
         s.back_shrink_anim = 1.0
         return true
     }
-    if s.show_update {
-        s.show_update = false
-        s.back_shrink_anim = 1.0
-        return true
-    }
-    if s.show_discard {
-        s.show_discard = false
-        s.back_shrink_anim = 1.0
-        return true
-    }
-    if s.show_reboot {
-        s.show_reboot = false
-        s.back_shrink_anim = 1.0
-        return true
-    }
-    if s.show_partitions {
-        s.show_partitions = false
+    if s.dlg_open {
+        begin_dialog_close(mut s, now_ns)
         s.back_shrink_anim = 1.0
         return true
     }
@@ -851,14 +840,10 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
             DsuSys.haptic(HAPTIC_CLICK)
             let show_reboot = s.dsu.installed && s.selected_path.is_empty()
             if show_reboot {
-                s.show_reboot = true
-                s.back_shrink_anim = 0.0
-                s.animating = true
+                begin_dialog_open(mut s, 4u32, s.anim_last_ns)
             } else if !s.selected_path.is_empty() {
                 if s.dsu.installed {
-                    s.show_update = true
-                    s.back_shrink_anim = 0.0
-                    s.animating = true
+                    begin_dialog_open(mut s, 2u32, s.anim_last_ns)
                 } else {
                     start_fresh_or_keep(mut s, false)
                 }
@@ -866,15 +851,13 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
         }
         .OpenDiscardDialog => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.show_discard = true
-            s.back_shrink_anim = 0.0
-            s.animating = true
+            begin_dialog_open(mut s, 3u32, s.anim_last_ns)
         }
-        .CloseDiscardDialog => { s.show_discard = false; s.animating = true }
+        .CloseDiscardDialog => { begin_dialog_close(mut s, s.anim_last_ns) }
         .ConfirmDiscard => {
             DsuSys.haptic(HAPTIC_CLICK)
             DsuSys.reset_progress()
-            s.show_discard = false
+            begin_dialog_close(mut s, s.anim_last_ns)
             s.show_progress = false
             s.installing = false
             s.install_run_id = 0u64
@@ -886,14 +869,12 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
         }
         .OpenRebootDialog => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.show_reboot = true
-            s.back_shrink_anim = 0.0
-            s.animating = true
+            begin_dialog_open(mut s, 4u32, s.anim_last_ns)
         }
-        .CloseRebootDialog => { s.show_reboot = false; s.animating = true }
+        .CloseRebootDialog => { begin_dialog_close(mut s, s.anim_last_ns) }
         .ConfirmReboot => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.show_reboot = false
+            begin_dialog_close(mut s, s.anim_last_ns)
             if !s.dsu.enabled {
                 s.async_pending_op = AOP_REBOOT_ENABLE
                 let _ = submit_async(AOP_REBOOT_ENABLE, set_enable_cmd(true, s.dsu.sticky))
@@ -903,20 +884,18 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> n
         }
         .OpenPartitionsDialog => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.show_partitions = true
-            s.back_shrink_anim = 0.0
-            s.animating = true
+            begin_dialog_open(mut s, 1u32, s.anim_last_ns)
         }
-        .ClosePartitionsDialog => { s.show_partitions = false; s.animating = true }
-        .CloseUpdateDialog => { s.show_update = false; s.animating = true }
+        .ClosePartitionsDialog => { begin_dialog_close(mut s, s.anim_last_ns) }
+        .CloseUpdateDialog => { begin_dialog_close(mut s, s.anim_last_ns) }
         .ConfirmInstallFresh => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.show_update = false
+            begin_dialog_close(mut s, s.anim_last_ns)
             start_fresh_or_keep(mut s, false)
         }
         .ConfirmInstallKeep => {
             DsuSys.haptic(HAPTIC_CLICK)
-            s.show_update = false
+            begin_dialog_close(mut s, s.anim_last_ns)
             start_fresh_or_keep(mut s, true)
         }
         .BackPressed => {
@@ -1085,9 +1064,11 @@ fn step_animations(mut s: AppState, now_ns: u64) -> bool {
             if elapsed_ms < OX_POPUP_ENTER_MS {
                 busy = true
             } else {
+                if s.popup_alpha < 1.0 || s.popup_scale < 1.0 {
+                    s.needs_rebuild = true
+                }
                 s.popup_alpha = 1.0
                 s.popup_scale = 1.0
-                s.needs_rebuild = true
             }
         } else {
             let t = ox_clamp01(elapsed_ms / OX_POPUP_EXIT_MS)
@@ -1104,10 +1085,43 @@ fn step_animations(mut s: AppState, now_ns: u64) -> bool {
         }
     }
 
-    if ox_step_anim(mut s.dlg_parts_anim, if s.show_partitions { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
-    if ox_step_anim(mut s.dlg_update_anim, if s.show_update { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
-    if ox_step_anim(mut s.dlg_discard_anim, if s.show_discard { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
-    if ox_step_anim(mut s.dlg_reboot_anim, if s.show_reboot { 1.0 } else { 0.0 }, dt_ms, OX_DIALOG_MS) { busy = true }
+    // Wall-clock OneuixDialog transition (EXACT Dialog.kt timings — NEVER leaves a ghost!)
+    if s.dlg_visible {
+        let elapsed_ms: f32 = if s.dlg_start_ns == 0u64 {
+            s.dlg_start_ns = now_ns
+            0.0
+        } else if now_ns > s.dlg_start_ns {
+            ((now_ns - s.dlg_start_ns).to_f32()) / 1_000_000.0
+        } else {
+            0.0
+        }
+        if s.dlg_open {
+            s.dlg_alpha = ox_ease_sine_out_80(ox_clamp01(elapsed_ms / 150.0))
+            s.dlg_prog = ox_ease_sine_out_80(ox_clamp01(elapsed_ms / OX_DIALOG_MS))
+            if elapsed_ms < OX_DIALOG_MS {
+                busy = true
+            } else {
+                if s.dlg_alpha < 1.0 || s.dlg_prog < 1.0 {
+                    s.needs_rebuild = true
+                }
+                s.dlg_alpha = 1.0
+                s.dlg_prog = 1.0
+            }
+        } else {
+            let ta = ox_clamp01(elapsed_ms / 120.0)
+            if ta >= 1.0 {
+                s.dlg_visible = false
+                s.dlg_alpha = 0.0
+                s.dlg_prog = 0.0
+                s.active_dlg = 0u32
+                s.needs_rebuild = true
+            } else {
+                s.dlg_alpha = 1.0 - ta
+                s.dlg_prog = 1.0 - ox_ease_sine_out_80(ox_clamp01(elapsed_ms / OX_DIALOG_MS))
+                busy = true
+            }
+        }
+    }
     if ox_step_anim(mut s.back_shrink_anim, 0.0, dt_ms, OX_POPUP_EXIT_MS) { busy = true }
 
     let prog_target = s.progress_pct.to_f32() / 100.0
